@@ -159,9 +159,12 @@ def create_app() -> FastAPI:
         @app.get("/{full_path:path}")
         async def serve_spa(full_path: str):
             file_path = frontend_dist / full_path
-            if file_path.is_file():
+            if file_path.is_file() and file_path.name != "index.html":
                 return FileResponse(file_path)
-            return FileResponse(frontend_dist / "index.html")
+            return FileResponse(
+                frontend_dist / "index.html",
+                headers={"Cache-Control": "no-cache, no-store, must-revalidate"},
+            )
 
     return app
 

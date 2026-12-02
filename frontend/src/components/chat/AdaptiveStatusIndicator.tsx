@@ -175,7 +175,7 @@ export const AdaptiveStatusIndicator: React.FC<AdaptiveStatusIndicatorProps> = (
               : "border-white/20"
           }`}
         >
-          <LogoIcon className="w-[18px] h-[18px]" />
+          <LogoIcon className="w-5 h-5" />
         </div>
       )}
 

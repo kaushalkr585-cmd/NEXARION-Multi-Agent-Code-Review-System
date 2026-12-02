@@ -23,7 +23,7 @@ test("Issue: LogoIcon in Icons.tsx references new logo asset", () => {
   const iconsPath = path.resolve(__dirname, "../icons/Icons.tsx");
   const iconsContent = fs.readFileSync(iconsPath, "utf-8");
 
-  assert.ok(iconsContent.includes('src="/logo.png"'), "LogoIcon must reference /logo.png");
+  assert.ok(iconsContent.includes('/logo.png'), "LogoIcon must reference /logo.png");
   assert.ok(iconsContent.includes('alt="Nexarion"'), "LogoIcon must maintain accessible alt text");
 });
 
@@ -37,7 +37,7 @@ test("Issue: Assistant avatars and generating response state display new logo", 
     "AIConversationWorkspace mobile avatar container must include responsive flex centering"
   );
   assert.ok(
-    workspaceContent.includes("w-[18px] h-[18px] sm:w-5 sm:h-5"),
+    workspaceContent.includes("w-5 h-5 sm:w-[22px] sm:h-[22px]"),
     "AIConversationWorkspace mobile logo must use responsive Tailwind dimensions"
   );
   assert.ok(!workspaceContent.includes('>NX<'), "AIConversationWorkspace must replace text 'NX' with LogoIcon");

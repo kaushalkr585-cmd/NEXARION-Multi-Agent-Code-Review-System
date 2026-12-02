@@ -3,7 +3,7 @@ import React from "react";
 export function LogoIcon({ className = "", size }: { className?: string; size?: number }) {
   return (
     <img
-      src="/logo.png"
+      src="/logo.png?v=3"
       alt="Nexarion"
       width={size || 24}
       height={size || 24}

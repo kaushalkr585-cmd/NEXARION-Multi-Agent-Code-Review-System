@@ -1678,7 +1678,7 @@ const AssistantMessageItem = React.memo(
                   : "border-white/15"
               }`}
             >
-              <LogoIcon className="w-[18px] h-[18px] sm:w-5 sm:h-5" />
+              <LogoIcon className="w-5 h-5 sm:w-[22px] sm:h-[22px]" />
             </div>
             <span className="text-xs sm:text-[13px] font-medium text-neutral-300 leading-none tracking-wide">
               Nexarion
