@@ -32,6 +32,10 @@ test("Issue: Assistant avatars and generating response state display new logo", 
   const workspaceContent = fs.readFileSync(workspacePath, "utf-8");
 
   assert.ok(workspaceContent.includes("<LogoIcon"), "AIConversationWorkspace must render LogoIcon in assistant avatar");
+  assert.ok(
+    workspaceContent.includes("flex w-6 h-6 rounded-lg bg-white/[0.08] border items-center justify-center"),
+    "AIConversationWorkspace mobile avatar container must include flex for proper centering"
+  );
   assert.ok(!workspaceContent.includes('>NX<'), "AIConversationWorkspace must replace text 'NX' with LogoIcon");
 
   const indicatorPath = path.resolve(__dirname, "AdaptiveStatusIndicator.tsx");

@@ -1672,13 +1672,13 @@ const AssistantMessageItem = React.memo(
             className="flex md:hidden items-center gap-2 px-0.5 select-none"
           >
             <div
-              className={`w-6 h-6 rounded-lg bg-white/[0.08] border items-center justify-center flex-shrink-0 transition-all duration-300 ${
+              className={`flex w-6 h-6 rounded-lg bg-white/[0.08] border items-center justify-center flex-shrink-0 transition-all duration-300 ${
                 isStreaming
                   ? "border-white/30 bg-white/[0.12] shadow-[0_0_10px_rgba(255,255,255,0.18)]"
                   : "border-white/15"
               }`}
             >
-              <LogoIcon size={14} className={isStreaming ? "animate-pulse" : ""} />
+              <LogoIcon size={16} className={isStreaming ? "animate-pulse" : ""} />
             </div>
             <span className="text-xs font-medium text-neutral-400 tracking-wide">Nexarion</span>
           </div>
