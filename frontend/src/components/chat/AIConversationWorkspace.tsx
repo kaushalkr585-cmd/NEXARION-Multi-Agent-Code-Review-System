@@ -1658,29 +1658,31 @@ const AssistantMessageItem = React.memo(
         >
           <div
             data-ask-nexarion-ignore="true"
-            className={`hidden md:flex md:w-8 md:h-8 rounded-xl bg-white/[0.08] border items-center justify-center flex-shrink-0 mt-0.5 select-none transition-all duration-300 ${
+            className={`hidden md:flex md:w-8 md:h-8 rounded-xl bg-white/[0.08] border items-center justify-center flex-shrink-0 mt-0.5 select-none transition-[border-color,background-color,box-shadow] duration-300 ${
               isStreaming
                 ? "border-white/30 bg-white/[0.12] shadow-[0_0_14px_rgba(255,255,255,0.18)]"
                 : "border-white/15"
             }`}
           >
-            <LogoIcon size={18} className={isStreaming ? "animate-pulse" : ""} />
+            <LogoIcon size={18} />
           </div>
 
           <div
             data-ask-nexarion-ignore="true"
-            className="flex md:hidden items-center gap-2 px-0.5 select-none"
+            className="flex md:hidden items-center gap-2.5 px-0.5 min-h-[28px] sm:min-h-[32px] select-none"
           >
             <div
-              className={`flex w-6 h-6 rounded-lg bg-white/[0.08] border items-center justify-center flex-shrink-0 transition-all duration-300 ${
+              className={`flex w-7 h-7 sm:w-8 sm:h-8 rounded-lg sm:rounded-xl bg-white/[0.08] border items-center justify-center flex-shrink-0 overflow-hidden transition-[border-color,background-color,box-shadow] duration-300 ${
                 isStreaming
-                  ? "border-white/30 bg-white/[0.12] shadow-[0_0_10px_rgba(255,255,255,0.18)]"
+                  ? "border-white/35 bg-white/[0.12] shadow-[0_0_12px_rgba(255,255,255,0.2)]"
                   : "border-white/15"
               }`}
             >
-              <LogoIcon size={16} className={isStreaming ? "animate-pulse" : ""} />
+              <LogoIcon className="w-[18px] h-[18px] sm:w-5 sm:h-5" />
             </div>
-            <span className="text-xs font-medium text-neutral-400 tracking-wide">Nexarion</span>
+            <span className="text-xs sm:text-[13px] font-medium text-neutral-300 leading-none tracking-wide">
+              Nexarion
+            </span>
           </div>
 
           <div className="flex flex-col flex-1 min-w-0 w-full max-w-full">

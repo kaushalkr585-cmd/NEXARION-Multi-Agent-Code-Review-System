@@ -33,8 +33,12 @@ test("Issue: Assistant avatars and generating response state display new logo", 
 
   assert.ok(workspaceContent.includes("<LogoIcon"), "AIConversationWorkspace must render LogoIcon in assistant avatar");
   assert.ok(
-    workspaceContent.includes("flex w-6 h-6 rounded-lg bg-white/[0.08] border items-center justify-center"),
-    "AIConversationWorkspace mobile avatar container must include flex for proper centering"
+    workspaceContent.includes("flex w-7 h-7 sm:w-8 sm:h-8 rounded-lg sm:rounded-xl bg-white/[0.08] border items-center justify-center"),
+    "AIConversationWorkspace mobile avatar container must include responsive flex centering"
+  );
+  assert.ok(
+    workspaceContent.includes("w-[18px] h-[18px] sm:w-5 sm:h-5"),
+    "AIConversationWorkspace mobile logo must use responsive Tailwind dimensions"
   );
   assert.ok(!workspaceContent.includes('>NX<'), "AIConversationWorkspace must replace text 'NX' with LogoIcon");
 

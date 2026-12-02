@@ -169,13 +169,13 @@ export const AdaptiveStatusIndicator: React.FC<AdaptiveStatusIndicatorProps> = (
     <div className={`flex items-center gap-3.5 ${className}`}>
       {showAvatar && (
         <div
-          className={`w-7 h-7 rounded-lg bg-white/10 border flex items-center justify-center flex-shrink-0 select-none transition-all duration-300 ${
+          className={`flex w-7 h-7 rounded-lg bg-white/10 border items-center justify-center flex-shrink-0 overflow-hidden select-none transition-[border-color,background-color,box-shadow] duration-300 ${
             isAnimated
-              ? "border-white/30 shadow-[0_0_12px_rgba(255,255,255,0.18)]"
+              ? "border-white/35 shadow-[0_0_12px_rgba(255,255,255,0.2)]"
               : "border-white/20"
           }`}
         >
-          <LogoIcon size={16} className={isAnimated ? "animate-pulse" : ""} />
+          <LogoIcon className="w-[18px] h-[18px]" />
         </div>
       )}
 

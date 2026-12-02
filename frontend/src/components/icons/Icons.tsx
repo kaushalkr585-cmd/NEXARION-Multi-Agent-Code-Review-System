@@ -8,7 +8,7 @@ export function LogoIcon({ className = "", size }: { className?: string; size?: 
       width={size || 24}
       height={size || 24}
       style={size ? { width: size, height: size } : undefined}
-      className={`flex-shrink-0 object-contain select-none ${className}`}
+      className={`block aspect-square flex-shrink-0 object-contain select-none ${className}`}
       draggable={false}
     />
   );
