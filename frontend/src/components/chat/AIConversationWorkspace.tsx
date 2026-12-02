@@ -378,13 +378,14 @@ export const AIConversationWorkspace: React.FC<AIConversationWorkspaceProps> = R
   };
 
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const messagesContentRef = useRef<HTMLDivElement | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const assistantStartRef = useRef<HTMLDivElement | null>(null);
   const latestAssistantRef = useRef<HTMLDivElement | null>(null);
   const isComposingRef = useRef(false);
 
-  const [isUserNearBottom, setIsUserNearBottom] = useState(true);
+  const isUserNearBottomRef = useRef(true);
   const [showJumpToLatest, setShowJumpToLatest] = useState(false);
   const wasJustSubmittedRef = useRef(false);
   const prevIsSendingRef = useRef(isSending);
@@ -413,6 +414,71 @@ export const AIConversationWorkspace: React.FC<AIConversationWorkspaceProps> = R
       ? lastKnownMessagesRef.current
       : conversation?.messages || [];
   const prevMessageCountRef = useRef(messages.length);
+  const prevScrolledConvIdRef = useRef<string | undefined>(conversation?.id);
+
+  const guardOverflowAncestors = useCallback(() => {
+    const container = scrollContainerRef.current;
+    if (!container) return;
+    let parent = container.parentElement;
+    while (parent && parent !== document.body) {
+      if (parent.scrollTop !== 0 || parent.scrollLeft !== 0) {
+        parent.scrollTop = 0;
+        parent.scrollLeft = 0;
+      }
+      parent = parent.parentElement;
+    }
+    if (typeof window !== "undefined" && (window.scrollY !== 0 || window.scrollX !== 0)) {
+      window.scrollTo(0, 0);
+    }
+  }, []);
+
+  const scrollContainerToBottom = useCallback(
+    (behavior: ScrollBehavior = "smooth") => {
+      const container = scrollContainerRef.current;
+      if (!container) return;
+      guardOverflowAncestors();
+      const targetTop = Math.max(0, container.scrollHeight - container.clientHeight);
+      if (behavior === "auto") {
+        container.scrollTop = targetTop;
+        return;
+      }
+      try {
+        container.scrollTo({
+          top: container.scrollHeight,
+          behavior,
+        });
+      } catch {
+        container.scrollTop = container.scrollHeight;
+      }
+    },
+    [guardOverflowAncestors]
+  );
+
+  const scrollTargetWithinContainer = useCallback(
+    (target: HTMLElement | null, behavior: ScrollBehavior = "smooth") => {
+      const container = scrollContainerRef.current;
+      if (!container) return;
+      guardOverflowAncestors();
+      const maxTop = Math.max(0, container.scrollHeight - container.clientHeight);
+      let top = maxTop;
+      if (target) {
+        const containerRect = container.getBoundingClientRect();
+        const targetRect = target.getBoundingClientRect();
+        const rawTop = container.scrollTop + (targetRect.top - containerRect.top) - 16;
+        top = Math.max(0, Math.min(rawTop, maxTop));
+      }
+      if (behavior === "auto") {
+        container.scrollTop = top;
+        return;
+      }
+      try {
+        container.scrollTo({ top, behavior });
+      } catch {
+        container.scrollTop = top;
+      }
+    },
+    [guardOverflowAncestors]
+  );
 
   const adjustTextareaHeight = useCallback(() => {
     const textarea = textareaRef.current;
@@ -459,7 +525,7 @@ export const AIConversationWorkspace: React.FC<AIConversationWorkspaceProps> = R
     const container = scrollContainerRef.current;
     if (!container || messages.length === 0) {
       setShowJumpToLatest(false);
-      setIsUserNearBottom(true);
+      isUserNearBottomRef.current = true;
       return;
     }
     const distanceFromBottom =
@@ -469,7 +535,7 @@ export const AIConversationWorkspace: React.FC<AIConversationWorkspaceProps> = R
 
     if (nearBottom) {
       isJumpingRef.current = false;
-      setIsUserNearBottom(true);
+      isUserNearBottomRef.current = true;
       setShowJumpToLatest(false);
       return;
     }
@@ -479,7 +545,7 @@ export const AIConversationWorkspace: React.FC<AIConversationWorkspaceProps> = R
       return;
     }
 
-    setIsUserNearBottom(nearBottom);
+    isUserNearBottomRef.current = false;
     setShowJumpToLatest(distanceFromBottom > SCROLL_THRESHOLD && messages.length > 0);
   }, [messages.length]);
 
@@ -489,7 +555,7 @@ export const AIConversationWorkspace: React.FC<AIConversationWorkspaceProps> = R
       e.stopPropagation();
     }
     isJumpingRef.current = true;
-    setIsUserNearBottom(true);
+    isUserNearBottomRef.current = true;
     setShowJumpToLatest(false);
 
     if (jumpTimeoutRef.current) {
@@ -498,6 +564,7 @@ export const AIConversationWorkspace: React.FC<AIConversationWorkspaceProps> = R
 
     const container = scrollContainerRef.current;
     if (container) {
+      guardOverflowAncestors();
       try {
         container.scrollTo({
           top: container.scrollHeight,
@@ -506,8 +573,6 @@ export const AIConversationWorkspace: React.FC<AIConversationWorkspaceProps> = R
       } catch {
         container.scrollTop = container.scrollHeight;
       }
-    } else if (messagesEndRef.current) {
-      messagesEndRef.current.scrollIntoView({ behavior: "smooth" });
     }
 
     jumpTimeoutRef.current = setTimeout(() => {
@@ -516,12 +581,12 @@ export const AIConversationWorkspace: React.FC<AIConversationWorkspaceProps> = R
       if (c) {
         const dist = c.scrollHeight - c.scrollTop - c.clientHeight;
         if (dist <= 120) {
-          setIsUserNearBottom(true);
+          isUserNearBottomRef.current = true;
           setShowJumpToLatest(false);
         }
       }
     }, 600);
-  }, []);
+  }, [guardOverflowAncestors]);
 
   useEffect(() => {
     return () => {
@@ -532,27 +597,33 @@ export const AIConversationWorkspace: React.FC<AIConversationWorkspaceProps> = R
   }, []);
 
   useEffect(() => {
+    if (conversation?.id !== prevScrolledConvIdRef.current) {
+      prevScrolledConvIdRef.current = conversation?.id;
+      prevMessageCountRef.current = 0;
+      isUserNearBottomRef.current = true;
+      setShowJumpToLatest(false);
+    }
     if (messages.length === 0) {
       setShowJumpToLatest(false);
-      setIsUserNearBottom(true);
+      isUserNearBottomRef.current = true;
     }
   }, [conversation?.id, messages.length]);
 
   useEffect(() => {
     if (isSending && !prevIsSendingRef.current) {
       wasJustSubmittedRef.current = true;
+      isUserNearBottomRef.current = true;
+      setShowJumpToLatest(false);
       requestAnimationFrame(() => {
         if (assistantStartRef.current) {
-          assistantStartRef.current.scrollIntoView({ behavior: "smooth", block: "start" });
-        } else if (scrollContainerRef.current) {
-          scrollContainerRef.current.scrollTo({ top: scrollContainerRef.current.scrollHeight, behavior: "smooth" });
-        } else if (messagesEndRef.current) {
-          messagesEndRef.current.scrollIntoView({ behavior: "smooth" });
+          scrollTargetWithinContainer(assistantStartRef.current, "smooth");
+        } else {
+          scrollContainerToBottom("smooth");
         }
       });
     }
     prevIsSendingRef.current = isSending;
-  }, [isSending]);
+  }, [isSending, scrollContainerToBottom, scrollTargetWithinContainer]);
 
   useEffect(() => {
     const count = messages.length;
@@ -563,63 +634,57 @@ export const AIConversationWorkspace: React.FC<AIConversationWorkspaceProps> = R
       const latestMsg = messages[count - 1];
 
       if (latestMsg.role === "assistant" && wasJustSubmittedRef.current) {
-
         wasJustSubmittedRef.current = false;
         requestAnimationFrame(() => {
-          if (latestAssistantRef.current) {
-            latestAssistantRef.current.scrollIntoView({
-              behavior: "smooth",
-              block: "start",
-            });
+          const target = assistantStartRef.current || latestAssistantRef.current;
+          if (target) {
+            scrollTargetWithinContainer(target, "smooth");
+          } else {
+            scrollContainerToBottom("smooth");
           }
         });
       } else if (latestMsg.role === "user") {
-
+        isUserNearBottomRef.current = true;
         requestAnimationFrame(() => {
           if (assistantStartRef.current) {
-            assistantStartRef.current.scrollIntoView({ behavior: "smooth", block: "start" });
-          } else if (scrollContainerRef.current) {
-            scrollContainerRef.current.scrollTo({ top: scrollContainerRef.current.scrollHeight, behavior: "smooth" });
-          } else if (messagesEndRef.current) {
-            messagesEndRef.current.scrollIntoView({ behavior: "smooth" });
+            scrollTargetWithinContainer(assistantStartRef.current, "smooth");
+          } else {
+            scrollContainerToBottom("smooth");
           }
         });
-      } else if (isUserNearBottom) {
-
+      } else if (isUserNearBottomRef.current) {
         requestAnimationFrame(() => {
-          if (scrollContainerRef.current) {
-            scrollContainerRef.current.scrollTo({ top: scrollContainerRef.current.scrollHeight, behavior: "smooth" });
-          } else if (messagesEndRef.current) {
-            messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
-          }
+          scrollContainerToBottom(prevCount === 0 ? "auto" : "smooth");
         });
       }
     }
-  }, [messages, isUserNearBottom]);
+  }, [messages, scrollContainerToBottom, scrollTargetWithinContainer]);
 
   useEffect(() => {
     const container = scrollContainerRef.current;
+    const content = messagesContentRef.current;
     if (!container) return;
 
     const observer = new ResizeObserver(() => {
-      if (isUserNearBottom && !wasJustSubmittedRef.current) {
+      guardOverflowAncestors();
+      if (isUserNearBottomRef.current && !isJumpingRef.current) {
         requestAnimationFrame(() => {
-          if (!scrollContainerRef.current) return;
-          const dist =
-            scrollContainerRef.current.scrollHeight -
-            scrollContainerRef.current.scrollTop -
-            scrollContainerRef.current.clientHeight;
-          if (dist <= 100) {
-            scrollContainerRef.current.scrollTop =
-              scrollContainerRef.current.scrollHeight - scrollContainerRef.current.clientHeight;
+          const c = scrollContainerRef.current;
+          if (!c || !isUserNearBottomRef.current || isJumpingRef.current) return;
+          const dist = c.scrollHeight - c.scrollTop - c.clientHeight;
+          if (dist > 2) {
+            c.scrollTop = Math.max(0, c.scrollHeight - c.clientHeight);
           }
         });
       }
     });
 
     observer.observe(container);
+    if (content) {
+      observer.observe(content);
+    }
     return () => observer.disconnect();
-  }, [isUserNearBottom]);
+  }, [messages.length > 0, guardOverflowAncestors]);
 
   const saveEditedMessage = async (messageId: string) => {
     const trimmed = editingContent.trim();
@@ -698,41 +763,47 @@ export const AIConversationWorkspace: React.FC<AIConversationWorkspaceProps> = R
     }
   };
 
-  const handleRegenerate = async (messageId: string) => {
-    if (isSending) return;
-    wasJustSubmittedRef.current = true;
-    try {
-      if (onRegenerateMessage) {
-        await onRegenerateMessage(
-          messageId,
-          selectedModel.provider,
-          selectedModel.model,
-          diffContext.trim() || undefined
-        );
-      }
-    } catch {
+  const handleRegenerate = useCallback(
+    async (messageId: string) => {
+      if (isSending) return;
+      wasJustSubmittedRef.current = true;
+      try {
+        if (onRegenerateMessage) {
+          await onRegenerateMessage(
+            messageId,
+            selectedModel.provider,
+            selectedModel.model,
+            diffContext.trim() || undefined
+          );
+        }
+      } catch {
 
-    }
-  };
-
-  const handleFeedback = async (messageId: string, feedback: "helpful" | "unhelpful" | null) => {
-    try {
-      if (onFeedbackMessage) {
-        await onFeedbackMessage(messageId, feedback);
       }
-    } catch (err) {
-      console.error("Failed to update message feedback:", err);
-    }
-  };
+    },
+    [isSending, onRegenerateMessage, selectedModel.provider, selectedModel.model, diffContext]
+  );
+
+  const handleFeedback = useCallback(
+    async (messageId: string, feedback: "helpful" | "unhelpful" | null) => {
+      try {
+        if (onFeedbackMessage) {
+          await onFeedbackMessage(messageId, feedback);
+        }
+      } catch (err) {
+        console.error("Failed to update message feedback:", err);
+      }
+    },
+    [onFeedbackMessage]
+  );
 
   const [feedbackTarget, setFeedbackTarget] = useState<{
     messageId: string;
     content: string;
   } | null>(null);
 
-  const handleOpenFeedback = (messageId: string, content: string) => {
+  const handleOpenFeedback = useCallback((messageId: string, content: string) => {
     setFeedbackTarget({ messageId, content });
-  };
+  }, []);
 
   const handleSubmitFeedback = async (data: {
     category: any;
@@ -928,10 +999,11 @@ export const AIConversationWorkspace: React.FC<AIConversationWorkspaceProps> = R
           <div
             ref={scrollContainerRef}
             onScroll={handleScroll}
-            className={`flex-1 min-h-0 min-w-0 overflow-y-auto overscroll-y-contain overscroll-contain ${CHAT_HORIZONTAL_PADDING_CLASS} py-3.5 sm:py-6`}
+            className={`nx-chat-scroll-container flex-1 min-h-0 min-w-0 overflow-y-auto overscroll-y-contain overscroll-contain ${CHAT_HORIZONTAL_PADDING_CLASS} py-3.5 sm:py-6`}
           >
-            <div className={`${CHAT_COLUMN_CONTAINER_CLASS} space-y-5 sm:space-y-6`}>
+            <div ref={messagesContentRef} className={`${CHAT_COLUMN_CONTAINER_CLASS} space-y-5 sm:space-y-6`}>
               {messages.map((msg, idx) => {
+                const msgKey = msg.clientKey || msg.id;
                 const isUser = msg.role === "user";
                 if (isUser) {
                   const isEditingThis = editingMessageId === msg.id;
@@ -939,8 +1011,8 @@ export const AIConversationWorkspace: React.FC<AIConversationWorkspaceProps> = R
                   if (isEditingThis) {
                     return (
                       <div
-                        key={msg.id}
-                        className="flex flex-col items-end gap-1 animate-fade-in scroll-mt-6 w-full min-w-0"
+                        key={msgKey}
+                        className="flex flex-col items-end gap-1 scroll-mt-6 w-full min-w-0"
                       >
                         <div className="w-full max-w-[92%] md:max-w-[85%] lg:max-w-[80%] min-w-0 p-4 rounded-2xl bg-neutral-900 border border-white/30 shadow-2xl text-left">
                           <div className="flex items-center justify-between mb-2">
@@ -1017,8 +1089,8 @@ export const AIConversationWorkspace: React.FC<AIConversationWorkspaceProps> = R
 
                   return (
                     <div
-                      key={msg.id}
-                      className="group flex flex-col items-end gap-1 animate-fade-in scroll-mt-6 w-full min-w-0"
+                      key={msgKey}
+                      className="group flex flex-col items-end gap-1 scroll-mt-6 w-full min-w-0"
                     >
                       <div
                         className={`max-w-[92%] sm:max-w-[86%] md:max-w-[78%] lg:max-w-[74%] min-w-0 px-3.5 py-2.5 sm:px-5 sm:py-3.5 rounded-2xl text-sm sm:text-[15px] leading-relaxed ${
@@ -1195,7 +1267,7 @@ export const AIConversationWorkspace: React.FC<AIConversationWorkspaceProps> = R
 
                 return (
                   <AssistantMessageItem
-                    key={msg.id}
+                    key={msgKey}
                     ref={isStreamingThis ? assistantStartRef : (isLatestAssistant ? latestAssistantRef : null)}
                     message={msg}
                     isLatest={isLatestAssistant}
@@ -1204,9 +1276,9 @@ export const AIConversationWorkspace: React.FC<AIConversationWorkspaceProps> = R
                     generationType={diffContext ? "diff" : generationType}
                     liveStatusDetail={isStreamingThis ? liveStatusDetail : null}
                     onSelectRepoCandidate={onSelectRepoCandidate}
-                    onRegenerate={() => handleRegenerate(msg.id)}
-                    onFeedback={(fb) => handleFeedback(msg.id, fb)}
-                    onOpenFeedback={() => handleOpenFeedback(msg.id, msg.content)}
+                    onRegenerate={handleRegenerate}
+                    onFeedback={handleFeedback}
+                    onOpenFeedback={handleOpenFeedback}
                     onRetry={() => onRetryMessage && onRetryMessage(msg.id)}
                   />
                 );
@@ -1215,7 +1287,7 @@ export const AIConversationWorkspace: React.FC<AIConversationWorkspaceProps> = R
               {isSending && !messages.some((m) => m.status === "streaming") && (
                 <div
                   ref={assistantStartRef}
-                  className="flex gap-3.5 justify-start animate-fade-in w-full max-w-full min-w-0 scroll-mt-6"
+                  className="flex gap-3.5 justify-start w-full max-w-full min-w-0 scroll-mt-6"
                 >
                   <AdaptiveStatusIndicator
                     state={generationState}
@@ -1622,9 +1694,9 @@ const AssistantMessageItem = React.memo(
       generationType?: GenerationType;
       liveStatusDetail?: string | null;
       onSelectRepoCandidate?: (repo: GitHubRepo) => void;
-      onRegenerate: () => void;
-      onFeedback: (feedback: "helpful" | "unhelpful" | null) => void;
-      onOpenFeedback?: () => void;
+      onRegenerate: (messageId: string) => void;
+      onFeedback: (messageId: string, feedback: "helpful" | "unhelpful" | null) => void;
+      onOpenFeedback?: (messageId: string, content: string) => void;
       onRetry?: () => void;
     }
   >(
@@ -1654,7 +1726,7 @@ const AssistantMessageItem = React.memo(
       return (
         <div
           ref={ref}
-          className="group flex flex-col md:flex-row gap-1.5 md:gap-2.5 lg:gap-3.5 justify-start animate-fade-in w-full max-w-full min-w-0 scroll-mt-6"
+          className="group flex flex-col md:flex-row gap-1.5 md:gap-2.5 lg:gap-3.5 justify-start w-full max-w-full min-w-0 scroll-mt-6"
         >
           <div
             data-ask-nexarion-ignore="true"
@@ -1669,17 +1741,9 @@ const AssistantMessageItem = React.memo(
 
           <div
             data-ask-nexarion-ignore="true"
-            className="flex md:hidden items-center gap-2.5 px-0.5 min-h-[28px] sm:min-h-[32px] select-none"
+            className="flex md:hidden items-center gap-2 px-0.5 min-h-[24px] select-none"
           >
-            <div
-              className={`flex w-7 h-7 sm:w-8 sm:h-8 rounded-lg sm:rounded-xl bg-white/[0.08] border items-center justify-center flex-shrink-0 overflow-hidden transition-[border-color,background-color,box-shadow] duration-300 ${
-                isStreaming
-                  ? "border-white/35 bg-white/[0.12] shadow-[0_0_12px_rgba(255,255,255,0.2)]"
-                  : "border-white/15"
-              }`}
-            >
-              <LogoIcon className="w-5 h-5 sm:w-[22px] sm:h-[22px]" />
-            </div>
+            <LogoIcon className="w-5 h-5 sm:w-[22px] sm:h-[22px]" />
             <span className="text-xs sm:text-[13px] font-medium text-neutral-300 leading-none tracking-wide">
               Nexarion
             </span>
@@ -1835,9 +1899,11 @@ const AssistantMessageItem = React.memo(
                   content={message.content}
                   feedback={message.feedback}
                   isGenerating={isGenerating}
-                  onRegenerate={onRegenerate}
-                  onFeedback={onFeedback}
-                  onOpenFeedbackModal={onOpenFeedback}
+                  onRegenerate={() => onRegenerate(message.id)}
+                  onFeedback={(fb) => onFeedback(message.id, fb)}
+                  onOpenFeedbackModal={
+                    onOpenFeedback ? () => onOpenFeedback(message.id, message.content) : undefined
+                  }
                   contentRef={contentRef}
                 />
               </div>
@@ -1846,6 +1912,17 @@ const AssistantMessageItem = React.memo(
         </div>
       );
     }
-  )
+  ),
+  (prev, next) =>
+    prev.message === next.message &&
+    prev.isLatest === next.isLatest &&
+    prev.isGenerating === next.isGenerating &&
+    prev.generationState === next.generationState &&
+    prev.generationType === next.generationType &&
+    prev.liveStatusDetail === next.liveStatusDetail &&
+    prev.onSelectRepoCandidate === next.onSelectRepoCandidate &&
+    prev.onRegenerate === next.onRegenerate &&
+    prev.onFeedback === next.onFeedback &&
+    prev.onOpenFeedback === next.onOpenFeedback
 );
 AssistantMessageItem.displayName = "AssistantMessageItem";

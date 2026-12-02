@@ -266,7 +266,7 @@ body {
 }
 
 .animate-fade-in {
-  animation: fadeIn 0.15s ease-out forwards;
+  animation: fadeIn 0.15s ease-out;
 }
 
 @keyframes greetingHeadingEntrance {
@@ -774,7 +774,11 @@ body {
 .overscroll-contain {
   overscroll-behavior: contain;
   overscroll-behavior-y: contain;
-  -webkit-overflow-scrolling: touch;
+}
+
+.nx-chat-scroll-container {
+  touch-action: pan-y;
+  contain: layout style;
 }
 
 /* ── Sidebar resize handle ── */

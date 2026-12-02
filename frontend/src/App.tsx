@@ -220,6 +220,28 @@ export const App: React.FC = () => {
     return () => window.removeEventListener("keydown", handleGlobalKeyDown);
   }, []);
 
+  useEffect(() => {
+    const resetViewportScroll = () => {
+      if (window.scrollY !== 0 || window.scrollX !== 0) {
+        window.scrollTo(0, 0);
+      }
+      if (document.documentElement.scrollTop !== 0) {
+        document.documentElement.scrollTop = 0;
+      }
+      if (document.body.scrollTop !== 0) {
+        document.body.scrollTop = 0;
+      }
+    };
+    window.addEventListener("scroll", resetViewportScroll, { passive: true });
+    window.visualViewport?.addEventListener("resize", resetViewportScroll);
+    window.visualViewport?.addEventListener("scroll", resetViewportScroll);
+    return () => {
+      window.removeEventListener("scroll", resetViewportScroll);
+      window.visualViewport?.removeEventListener("resize", resetViewportScroll);
+      window.visualViewport?.removeEventListener("scroll", resetViewportScroll);
+    };
+  }, []);
+
   useDocumentTitle({
     currentView,
     activeConversationId,
@@ -751,6 +773,7 @@ export const App: React.FC = () => {
 
     const optimisticUserMsg: Message = {
       id: userTempId,
+      clientKey: userTempId,
       conversation_id: targetConvId || streamKey,
       role: "user",
       content,
@@ -761,6 +784,7 @@ export const App: React.FC = () => {
 
     const optimisticAsstMsg: Message = {
       id: asstTempId,
+      clientKey: asstTempId,
       conversation_id: targetConvId || streamKey,
       role: "assistant",
       content: "",
@@ -1295,7 +1319,9 @@ export const App: React.FC = () => {
       return {
         ...prev,
         messages: (prev.messages || []).map((m) =>
-          m.id === targetMsgId ? { ...m, content: "", status: "streaming", error: undefined } : m
+          m.id === targetMsgId
+            ? { ...m, clientKey: m.clientKey || m.id, content: "", status: "streaming", error: undefined }
+            : m
         ),
       };
     });
@@ -1539,6 +1565,7 @@ export const App: React.FC = () => {
 
     const updatedUserMsg: Message = {
       ...conv.messages[targetIdx],
+      clientKey: conv.messages[targetIdx].clientKey || conv.messages[targetIdx].id,
       content: newContent,
       status: "sent",
     };
@@ -1546,6 +1573,7 @@ export const App: React.FC = () => {
     const asstTempId = `temp-asst-${Date.now()}`;
     const optimisticAsstMsg: Message = {
       id: asstTempId,
+      clientKey: asstTempId,
       conversation_id: targetConvId,
       role: "assistant",
       content: "",
@@ -2163,7 +2191,7 @@ export const App: React.FC = () => {
   };
 
   return (
-    <div className="relative h-[100dvh] w-screen max-w-full bg-black text-white flex flex-col font-sans overflow-hidden">
+    <div className="relative h-full h-[100dvh] w-full max-w-full bg-black text-white flex flex-col font-sans overflow-hidden">
 
       {isAuthChecking && (
         <div className="absolute top-0 left-0 right-0 h-0.5 bg-gradient-to-r from-transparent via-white/80 to-transparent animate-pulse z-50 pointer-events-none" />

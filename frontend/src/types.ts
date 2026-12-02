@@ -96,6 +96,7 @@ export interface FeedbackStats {
 
 export interface Message {
   id: string;
+  clientKey?: string;
   conversation_id: string;
   role: "user" | "assistant" | "system";
   content: string;

@@ -684,7 +684,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(
             <div className="flex items-center justify-between mb-3.5">
               <div className="flex-1 min-w-0 select-none">
                 <div className="flex items-center gap-2.5">
-                  <LogoIcon size={27} />
+                  <LogoIcon size={27}/>
                   <span className="font-semibold text-[15px] tracking-wider text-white">
                     NEXARION
                   </span>

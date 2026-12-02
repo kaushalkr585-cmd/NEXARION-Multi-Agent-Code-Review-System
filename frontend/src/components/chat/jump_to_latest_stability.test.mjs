@@ -63,6 +63,20 @@ test("Issue #10: Jump to latest stability and message preservation in AIConversa
     content.includes("ref={messagesEndRef}") && content.includes("h-px w-full pointer-events-none opacity-0"),
     "messagesEndRef must have h-px layout geometry so browser scroll calculations remain valid"
   );
+
+  // 9. Prevent ancestor overflow:hidden scroll hijacking on mobile: never invoke element.scrollIntoView
+  assert.ok(
+    !content.includes(".scrollIntoView("),
+    "AIConversationWorkspace must never call scrollIntoView (use container-only scrollTargetWithinContainer / scrollTo)"
+  );
+  assert.ok(
+    content.includes("guardOverflowAncestors") && content.includes("messagesContentRef"),
+    "AIConversationWorkspace must guard overflow-hidden ancestors and observe messagesContentRef growth"
+  );
+  assert.ok(
+    content.includes("msg.clientKey || msg.id"),
+    "AIConversationWorkspace must use stable clientKey fallback so streaming ID updates do not remount messages"
+  );
 });
 
 test("Jump to latest logic: scroll container calculations and threshold logic", () => {
