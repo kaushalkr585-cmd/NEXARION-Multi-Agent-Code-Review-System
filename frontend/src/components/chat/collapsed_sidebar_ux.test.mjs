@@ -66,9 +66,9 @@ test("Sidebar renders 64px compact icon navigation rail when isCollapsed is true
     "Active item must have subtle dark-grey/highlight background"
   );
 
-  // 5. Bottom section: Settings & Profile anchored at bottom
+  // 5. Bottom section: User Profile anchored at bottom (Settings lives inside AccountDropdown when authenticated)
   assert.ok(html.includes("mt-auto"), "Bottom section must be anchored with mt-auto");
-  assert.ok(html.includes('aria-label="Settings"'), "Settings button must be in bottom section");
+  assert.ok(!html.includes('aria-label="Settings"'), "Standalone Settings button must be deduplicated from collapsed rail when signed in");
   assert.ok(html.includes('aria-label="User profile: Kushal"'), "User profile button must be in bottom section");
 
   // 6. Hover tooltips must exist with role="tooltip" and pointer-events-none

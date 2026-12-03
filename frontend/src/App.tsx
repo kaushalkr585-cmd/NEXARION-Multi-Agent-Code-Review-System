@@ -2388,7 +2388,6 @@ export const App: React.FC = () => {
             setSettingsSection(section);
             handleSelectView("settings");
           }}
-          onOpenHelpResource={(resource) => setActiveResource(resource)}
           onLogout={handleLogout}
           onOpenAuth={() => setIsAuthOpen(true)}
           isMobileOpen={isMobileNavOpen}

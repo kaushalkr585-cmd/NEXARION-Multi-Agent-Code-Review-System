@@ -100,14 +100,13 @@ test("Sidebar renders fixed header/nav, stationary fixed GitHub PR section, sing
 
   // Verify two-section structural ordering:
   // 1. Single Scrollable Main Navigation (New Chat, Search, Nav, GitHub PRs, Pinned, Conversations, Reviews)
-  // 2. Fixed Bottom Section (Settings + minimal User Account trigger)
+  // 2. Fixed Bottom Section (minimal User Account trigger only when authenticated; Settings lives inside AccountDropdown)
   const historyScrollIdx = html.indexOf('data-testid="sidebar-history-scroll"');
   const navIdx = html.indexOf('aria-label="Main navigation"');
   const prSectionIdx = html.indexOf('data-testid="sidebar-github-pr-section"');
   const pinnedIdx = html.indexOf('data-testid="sidebar-pinned-section"');
   const reviewsIdx = html.indexOf('data-testid="sidebar-reviews-section"');
   const bottomIdx = html.indexOf('data-testid="sidebar-bottom-section"');
-  const settingsIdx = html.indexOf("Settings</span>");
   const accountIdx = html.indexOf('data-testid="sidebar-account-trigger"');
 
   assert.ok(historyScrollIdx > -1, "Scrollable main navigation container must exist");
@@ -116,21 +115,22 @@ test("Sidebar renders fixed header/nav, stationary fixed GitHub PR section, sing
   assert.ok(pinnedIdx > prSectionIdx, "Pinned section must be inside the same scrollable container");
   assert.ok(reviewsIdx > pinnedIdx, "Reviews section must follow conversations inside the scrollable container");
   assert.ok(bottomIdx > reviewsIdx, "Fixed bottom section must sit cleanly after the scrollable main section");
-  assert.ok(settingsIdx > bottomIdx && accountIdx > settingsIdx, "Settings must sit immediately above Account row in fixed bottom section");
+  assert.ok(accountIdx > bottomIdx, "Account row must live inside fixed bottom section");
+  assert.ok(!html.includes("Settings</span>"), "Duplicate standalone Settings button must not appear in sidebar when signed in");
 });
 
-test("AccountDropdown defines required menu actions and omits subscription/billing entries", () => {
+test("AccountDropdown defines required menu actions and omits Personalization, Help, and subscription entries", () => {
   const dropdownPath = path.resolve(import.meta.dirname, "../layout/AccountDropdown.tsx");
   assert.ok(fs.existsSync(dropdownPath), "AccountDropdown.tsx must exist");
   const src = fs.readFileSync(dropdownPath, "utf8");
 
-  for (const label of ["Personalization", "Profile", "Settings", "Help", "Log out"]) {
+  for (const label of ["Profile", "Settings", "Log out"]) {
     assert.ok(src.includes(label), `AccountDropdown must include menu item: ${label}`);
   }
-  for (const forbidden of ["Upgrade", "Billing", "Pricing", "Plus", "Pro", "Go"]) {
+  for (const forbidden of ["Personalization", "Help", "Upgrade", "Billing", "Pricing", "Plus", "Pro", "Go"]) {
     assert.ok(
       !new RegExp(`\\b${forbidden}\\b`).test(src),
-      `AccountDropdown must NOT include subscription term: ${forbidden}`
+      `AccountDropdown must NOT include removed/subscription term: ${forbidden}`
     );
   }
   assert.ok(src.includes("Escape"), "AccountDropdown must close on Escape");

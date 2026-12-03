@@ -1,14 +1,13 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { User } from "../../types";
-import type { ResourceType } from "../modals/ResourceModal";
 import { LogoutIcon, SettingsIcon, UserIcon } from "../icons/Icons";
 import { UserAvatar } from "./UserAvatar";
 
 const useIsomorphicLayoutEffect =
   typeof window !== "undefined" ? useLayoutEffect : useEffect;
 
-export type AccountMenuSettingsTarget = "personalization" | "profile" | "all";
+export type AccountMenuSettingsTarget = "profile" | "all";
 
 interface AccountDropdownProps {
   isOpen: boolean;
@@ -17,7 +16,6 @@ interface AccountDropdownProps {
   placement?: "top" | "right";
   onClose: () => void;
   onNavigateSettings: (section: AccountMenuSettingsTarget) => void;
-  onOpenHelpResource?: (resource: ResourceType) => void;
   onLogout: () => void;
 }
 
@@ -30,11 +28,9 @@ export const AccountDropdown: React.FC<AccountDropdownProps> = ({
   placement = "top",
   onClose,
   onNavigateSettings,
-  onOpenHelpResource,
   onLogout,
 }) => {
   const menuRef = useRef<HTMLDivElement>(null);
-  const [helpExpanded, setHelpExpanded] = useState(false);
   const [coords, setCoords] = useState<{
     top: number;
     left: number;
@@ -45,15 +41,9 @@ export const AccountDropdown: React.FC<AccountDropdownProps> = ({
     top: 0,
     left: 0,
     width: 248,
-    maxHeight: 420,
+    maxHeight: 360,
     openDirection: "up",
   });
-
-  useEffect(() => {
-    if (!isOpen) {
-      setHelpExpanded(false);
-    }
-  }, [isOpen]);
 
   useIsomorphicLayoutEffect(() => {
     if (!isOpen || !triggerRef.current || !menuRef.current) return;
@@ -70,8 +60,8 @@ export const AccountDropdown: React.FC<AccountDropdownProps> = ({
           ? Math.min(256, vw - MENU_MARGIN * 2)
           : Math.min(Math.max(triggerRect.width, 236), 276, vw - MENU_MARGIN * 2);
 
-      const measuredHeight = menuRect.height || 300;
-      const maxAvailableHeight = Math.max(180, vh - MENU_MARGIN * 2);
+      const measuredHeight = menuRect.height || 220;
+      const maxAvailableHeight = Math.max(160, vh - MENU_MARGIN * 2);
 
       if (placement === "right") {
         const railRight =
@@ -137,7 +127,7 @@ export const AccountDropdown: React.FC<AccountDropdownProps> = ({
       window.removeEventListener("resize", updatePosition);
       window.removeEventListener("scroll", updatePosition, true);
     };
-  }, [isOpen, triggerRef, placement, helpExpanded]);
+  }, [isOpen, triggerRef, placement]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -171,13 +161,6 @@ export const AccountDropdown: React.FC<AccountDropdownProps> = ({
   }, [isOpen, onClose, triggerRef]);
 
   if (!isOpen || typeof document === "undefined") return null;
-
-  const helpItems: Array<{ id: ResourceType; label: string }> = [
-    { id: "getting-started", label: "Getting started" },
-    { id: "docs", label: "Documentation" },
-    { id: "security", label: "Security & privacy" },
-    { id: "support", label: "Developer support" },
-  ];
 
   const menuContent = (
     <div
@@ -215,32 +198,8 @@ export const AccountDropdown: React.FC<AccountDropdownProps> = ({
         </div>
       </div>
 
-      {/* Primary Account Actions */}
+      {/* Account Actions */}
       <div className="space-y-0.5">
-        <button
-          type="button"
-          role="menuitem"
-          onClick={() => {
-            onClose();
-            onNavigateSettings("personalization");
-          }}
-          className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-[13px] text-neutral-200 hover:text-white hover:bg-white/[0.08] active:bg-white/[0.12] transition-colors text-left cursor-pointer"
-        >
-          <svg
-            className="w-4 h-4 text-neutral-400 flex-shrink-0"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.9"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          >
-            <circle cx="12" cy="12" r="9" />
-            <path d="M12 7v5l3 2" />
-          </svg>
-          <span>Personalization</span>
-        </button>
-
         <button
           type="button"
           role="menuitem"
@@ -270,70 +229,7 @@ export const AccountDropdown: React.FC<AccountDropdownProps> = ({
 
       <div className="h-px bg-white/10 my-1" />
 
-      {/* Help & Logout */}
-      <div className="space-y-0.5">
-        <button
-          type="button"
-          role="menuitem"
-          aria-expanded={helpExpanded}
-          onClick={() => setHelpExpanded((prev) => !prev)}
-          className="w-full flex items-center justify-between gap-2.5 px-2.5 py-2 rounded-xl text-[13px] text-neutral-200 hover:text-white hover:bg-white/[0.08] active:bg-white/[0.12] transition-colors text-left cursor-pointer"
-        >
-          <span className="flex items-center gap-2.5">
-            <svg
-              className="w-4 h-4 text-neutral-400 flex-shrink-0"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.9"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            >
-              <circle cx="12" cy="12" r="10" />
-              <circle cx="12" cy="12" r="4" />
-              <line x1="4.93" y1="4.93" x2="9.17" y2="9.17" />
-              <line x1="14.83" y1="14.83" x2="19.07" y2="19.07" />
-              <line x1="14.83" y1="9.17" x2="19.07" y2="4.93" />
-              <line x1="4.93" y1="19.07" x2="9.17" y2="14.83" />
-            </svg>
-            <span>Help</span>
-          </span>
-          <svg
-            className={`w-3.5 h-3.5 text-neutral-400 transition-transform duration-150 ${
-              helpExpanded ? "rotate-90" : ""
-            }`}
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          >
-            <polyline points="9 18 15 12 9 6" />
-          </svg>
-        </button>
-
-        {helpExpanded && (
-          <div className="pl-7 pr-1 py-0.5 space-y-0.5">
-            {helpItems.map((topic) => (
-              <button
-                key={topic.id}
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  onClose();
-                  if (onOpenHelpResource) {
-                    onOpenHelpResource(topic.id);
-                  }
-                }}
-                className="w-full px-2.5 py-1.5 rounded-lg text-xs text-neutral-300 hover:text-white hover:bg-white/[0.08] transition-colors text-left cursor-pointer"
-              >
-                {topic.label}
-              </button>
-            ))}
-          </div>
-        )}
-
+      <div>
         <button
           type="button"
           role="menuitem"
@@ -352,3 +248,4 @@ export const AccountDropdown: React.FC<AccountDropdownProps> = ({
 
   return createPortal(menuContent, document.body);
 };
+

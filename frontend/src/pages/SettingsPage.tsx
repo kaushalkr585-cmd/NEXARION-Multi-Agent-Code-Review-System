@@ -93,7 +93,6 @@ interface SettingsPageProps {
 export type AccountSectionKey =
   | "all"
   | "profile"
-  | "personalization"
   | "security"
   | "connected"
   | "danger";
@@ -116,11 +115,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = React.memo(({
   // Profile state
   const [name, setName] = useState(user?.name || "Developer");
   const [email, setEmail] = useState(user?.email || "");
-  const [themePref, setThemePref] = useState(user?.theme || "dark");
   const [isUpdatingUser, setIsUpdatingUser] = useState(false);
-  const [isSavingPref, setIsSavingPref] = useState(false);
-  const [prefMsg, setPrefMsg] = useState<string | null>(null);
-  const [prefMsgType, setPrefMsgType] = useState<"success" | "error">("success");
   const [userMsg, setUserMsg] = useState<string | null>(null);
   const [userMsgType, setUserMsgType] = useState<"success" | "error">("success");
   const [avatarUploading, setAvatarUploading] = useState(false);
@@ -158,8 +153,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = React.memo(({
   useEffect(() => {
     if (user?.name) setName(user.name);
     if (user?.email) setEmail(user.email);
-    if (user?.theme) setThemePref(user.theme);
-  }, [user?.name, user?.email, user?.theme]);
+  }, [user?.name, user?.email]);
 
   useEffect(() => {
     loadGitHubStatus();
@@ -380,36 +374,15 @@ export const SettingsPage: React.FC<SettingsPageProps> = React.memo(({
     }
   };
 
-  const handleSaveThemePreference = async (nextTheme: string) => {
-    setThemePref(nextTheme);
-    if (!user) return;
-    setIsSavingPref(true);
-    setPrefMsg(null);
-    try {
-      const updated = await userApi.updateProfile({ theme: nextTheme });
-      onUserUpdated(updated);
-      setPrefMsg("Personalization preferences updated.");
-      setPrefMsgType("success");
-    } catch (err: unknown) {
-      setPrefMsg(err instanceof Error ? err.message : "Failed to save personalization.");
-      setPrefMsgType("error");
-    } finally {
-      setIsSavingPref(false);
-    }
-  };
-
   const sectionTabs: Array<{ id: AccountSectionKey; label: string }> = [
     { id: "all", label: "All Sections" },
     { id: "profile", label: "Profile" },
-    { id: "personalization", label: "Personalization" },
     { id: "security", label: "Security" },
     { id: "connected", label: "Connected Accounts" },
     { id: "danger", label: "Danger Zone" },
   ];
 
   const showProfile = activeSection === "all" || activeSection === "profile";
-  const showPersonalization =
-    activeSection === "all" || activeSection === "personalization";
   const showSecurity = activeSection === "all" || activeSection === "security";
   const showConnected = activeSection === "all" || activeSection === "connected";
   const showDanger = activeSection === "all" || activeSection === "danger";
@@ -579,96 +552,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = React.memo(({
         </section>
       )}
 
-      {/* SECTION 2: PERSONALIZATION */}
-      {showPersonalization && (
-        <section
-          id="settings-personalization"
-          aria-labelledby="settings-personalization-heading"
-          className={SETTINGS_CARD_CLASS}
-        >
-          <SettingsSectionHeader
-            id="settings-personalization-heading"
-            icon={
-              <svg
-                className="w-5 h-5"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.9"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              >
-                <circle cx="12" cy="12" r="9" />
-                <path d="M12 7v5l3 2" />
-              </svg>
-            }
-            title="Personalization"
-            description="Account-level workspace preferences synced with your Nexarion profile"
-          />
-
-          {prefMsg && (
-            <div
-              role="status"
-              className={`p-3.5 rounded-xl text-xs leading-relaxed ${
-                prefMsgType === "error"
-                  ? "bg-red-500/10 border border-red-500/20 text-red-300"
-                  : "bg-emerald-500/10 border border-emerald-500/20 text-emerald-300"
-              }`}
-            >
-              {prefMsg}
-            </div>
-          )}
-
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            {[
-              {
-                id: "dark",
-                label: "Obsidian Dark",
-                detail: "Default monochrome high-clarity surface",
-              },
-              {
-                id: "midnight",
-                label: "Midnight Carbon",
-                detail: "Subtle low-glare studio workspace contrast",
-              },
-              {
-                id: "contrast",
-                label: "Crisp Contrast",
-                detail: "Sharper borders and focused typography",
-              },
-            ].map((option) => {
-              const isSelected = themePref === option.id;
-              return (
-                <button
-                  key={option.id}
-                  type="button"
-                  disabled={!user || isSavingPref}
-                  onClick={() => void handleSaveThemePreference(option.id)}
-                  className={`p-3.5 rounded-xl border text-left transition-colors cursor-pointer disabled:opacity-50 ${
-                    isSelected
-                      ? "bg-white/10 border-white/30 text-white"
-                      : "bg-white/[0.02] border-white/10 text-neutral-300 hover:bg-white/[0.06]"
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-semibold">{option.label}</span>
-                    {isSelected && (
-                      <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-white/15 text-white">
-                        Active
-                      </span>
-                    )}
-                  </div>
-                  <p className="text-[11px] text-neutral-400 mt-1 leading-relaxed">
-                    {option.detail}
-                  </p>
-                </button>
-              );
-            })}
-          </div>
-        </section>
-      )}
-
-      {/* SECTION 3: SECURITY */}
+      {/* SECTION 2: SECURITY */}
       {showSecurity && (
         <section
           id="settings-security"

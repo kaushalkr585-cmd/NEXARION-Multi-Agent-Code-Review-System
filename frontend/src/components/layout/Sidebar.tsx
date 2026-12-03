@@ -6,7 +6,6 @@ import React, {
   useState,
 } from "react";
 import type { Conversation, NavView, Review, User } from "../../types";
-import type { ResourceType } from "../modals/ResourceModal";
 import { ConversationContextMenu } from "../chat/ConversationContextMenu";
 import { DeleteConfirmModal, ShareModal } from "../chat/ConversationModals";
 import { AccountDropdown, type AccountMenuSettingsTarget } from "./AccountDropdown";
@@ -48,7 +47,6 @@ interface SidebarProps {
   user: User | null;
   onOpenSettings: () => void;
   onOpenSettingsSection?: (section: AccountMenuSettingsTarget) => void;
-  onOpenHelpResource?: (resource: ResourceType) => void;
   onLogout: () => void;
   onOpenAuth: () => void;
   isLoadingConversations?: boolean;
@@ -100,7 +98,6 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(
     user,
     onOpenSettings,
     onOpenSettingsSection,
-    onOpenHelpResource,
     onLogout,
     onOpenAuth,
     isLoadingConversations = false,
@@ -591,20 +588,21 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(
               )}
             </div>
 
-            {/* Bottom Section: Profile & Settings anchored to the bottom */}
+            {/* Bottom Section: User account (or Settings + Sign In when unauthenticated) */}
             <div className="mt-auto flex flex-col items-center gap-2 w-full flex-shrink-0 pt-2">
               <div className="w-8 h-px bg-white/10 mb-1 flex-shrink-0" />
 
-              {/* Settings */}
-              <button
-                type="button"
-                onClick={onOpenSettings}
-                className="relative group w-10 h-10 rounded-xl flex items-center justify-center text-neutral-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
-                aria-label="Settings"
-              >
-                <SettingsIcon className="w-5 h-5 text-neutral-400 group-hover:text-white transition-colors" />
-                <RailTooltip label="Settings" />
-              </button>
+              {!user && (
+                <button
+                  type="button"
+                  onClick={onOpenSettings}
+                  className="relative group w-10 h-10 rounded-xl flex items-center justify-center text-neutral-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
+                  aria-label="Settings"
+                >
+                  <SettingsIcon className="w-5 h-5 text-neutral-400 group-hover:text-white transition-colors" />
+                  <RailTooltip label="Settings" />
+                </button>
+              )}
 
               {/* User Profile / Avatar */}
               {user ? (
@@ -1167,32 +1165,11 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(
             </div>
           </div>
 
-          {/* 2. Fixed Bottom Section: Settings + User Account Row */}
+          {/* 2. Fixed Bottom Section: User Account Row (or Settings + Sign In when unauthenticated) */}
           <div
             data-testid="sidebar-bottom-section"
-            className="flex-shrink-0 flex flex-col gap-1 px-2.5 py-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] border-t border-white/10 bg-[#070707]/95 backdrop-blur-sm"
+            className="flex-shrink-0 flex flex-col gap-1.5 px-2.5 py-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] border-t border-white/10 bg-[#070707]/95 backdrop-blur-sm"
           >
-            <button
-              type="button"
-              onClick={() => {
-                setAccountMenuSource(null);
-                if (onOpenSettingsSection) {
-                  onOpenSettingsSection("all");
-                } else {
-                  onOpenSettings();
-                }
-                if (onCloseMobile) onCloseMobile();
-              }}
-              className={`w-full min-h-[40px] flex items-center gap-3 px-2.5 py-2 text-[13px] font-medium rounded-xl transition-colors text-left cursor-pointer ${
-                currentView === "settings"
-                  ? "bg-white/12 text-white border border-white/20"
-                  : "text-neutral-400 hover:text-neutral-200 hover:bg-white/[0.06] active:bg-white/[0.1]"
-              }`}
-            >
-              <SettingsIcon className="w-[18px] h-[18px] text-neutral-400 flex-shrink-0" />
-              <span>Settings</span>
-            </button>
-
             {user ? (
               <button
                 ref={expandedAccountBtnRef}
@@ -1239,13 +1216,34 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(
                 </svg>
               </button>
             ) : (
-              <button
-                type="button"
-                onClick={onOpenAuth}
-                className="w-full py-2.5 px-3 text-xs font-medium text-center rounded-xl bg-white/10 hover:bg-white/15 text-white border border-white/15 transition-all cursor-pointer"
-              >
-                Sign In / Register
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (onOpenSettingsSection) {
+                      onOpenSettingsSection("all");
+                    } else {
+                      onOpenSettings();
+                    }
+                    if (onCloseMobile) onCloseMobile();
+                  }}
+                  className={`w-full min-h-[40px] flex items-center gap-3 px-2.5 py-2 text-[13px] font-medium rounded-xl transition-colors text-left cursor-pointer ${
+                    currentView === "settings"
+                      ? "bg-white/12 text-white border border-white/20"
+                      : "text-neutral-400 hover:text-neutral-200 hover:bg-white/[0.06] active:bg-white/[0.1]"
+                  }`}
+                >
+                  <SettingsIcon className="w-[18px] h-[18px] text-neutral-400 flex-shrink-0" />
+                  <span>Settings</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={onOpenAuth}
+                  className="w-full py-2.5 px-3 text-xs font-medium text-center rounded-xl bg-white/10 hover:bg-white/15 text-white border border-white/15 transition-all cursor-pointer"
+                >
+                  Sign In / Register
+                </button>
+              </>
             )}
           </div>
         </aside>
@@ -1266,12 +1264,6 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(
                 onOpenSettingsSection(section);
               } else {
                 onOpenSettings();
-              }
-              if (onCloseMobile) onCloseMobile();
-            }}
-            onOpenHelpResource={(resource) => {
-              if (onOpenHelpResource) {
-                onOpenHelpResource(resource);
               }
               if (onCloseMobile) onCloseMobile();
             }}
