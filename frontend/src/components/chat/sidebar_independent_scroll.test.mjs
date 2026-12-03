@@ -82,6 +82,8 @@ test("Sidebar renders fixed header/nav, stationary fixed GitHub PR section, sing
   assert.ok(html.includes('data-testid="sidebar-history-scroll"'));
   assert.ok(html.includes('data-testid="sidebar-pinned-section"'));
   assert.ok(html.includes('data-testid="sidebar-reviews-section"'));
+  assert.ok(html.includes('data-testid="sidebar-bottom-section"'));
+  assert.ok(html.includes('data-testid="sidebar-account-trigger"'));
 
   // All 120 conversations, pinned items, and all 120 reviews must be rendered inside the shared history scroll area
   assert.ok(html.includes("Pinned Alpha"));
@@ -90,24 +92,50 @@ test("Sidebar renders fixed header/nav, stationary fixed GitHub PR section, sing
   assert.ok(html.includes("GitHub PR #100:"));
   assert.ok(html.includes("GitHub PR #219:"));
 
-  // Verify structural ordering:
-  // 1. Sidebar header and navigation.
-  // 2. GitHub PR section – fixed position.
-  // 3. Central history wrapper (pinned + recent conversations + recent reviews).
-  // 4. Bottom settings and user profile controls.
+  // Minimal account row: shows display name without leaking email or subscription plan labels
+  assert.ok(html.includes("Kushal"));
+  assert.ok(!html.includes("kushal@nexarion.dev"), "Email must only appear inside dropdown menu, not in fixed sidebar row");
+  assert.ok(!html.includes("Upgrade plan"));
+  assert.ok(!html.includes("Upgrade Plan"));
+
+  // Verify two-section structural ordering:
+  // 1. Single Scrollable Main Navigation (New Chat, Search, Nav, GitHub PRs, Pinned, Conversations, Reviews)
+  // 2. Fixed Bottom Section (Settings + minimal User Account trigger)
+  const historyScrollIdx = html.indexOf('data-testid="sidebar-history-scroll"');
   const navIdx = html.indexOf('aria-label="Main navigation"');
   const prSectionIdx = html.indexOf('data-testid="sidebar-github-pr-section"');
-  const historyScrollIdx = html.indexOf('data-testid="sidebar-history-scroll"');
   const pinnedIdx = html.indexOf('data-testid="sidebar-pinned-section"');
   const reviewsIdx = html.indexOf('data-testid="sidebar-reviews-section"');
+  const bottomIdx = html.indexOf('data-testid="sidebar-bottom-section"');
   const settingsIdx = html.indexOf("Settings</span>");
+  const accountIdx = html.indexOf('data-testid="sidebar-account-trigger"');
 
-  assert.ok(navIdx > -1, "Nav must exist");
-  assert.ok(prSectionIdx > navIdx, "GitHub PR section must be placed immediately following navigation");
-  assert.ok(historyScrollIdx > prSectionIdx, "History scroll container must follow GitHub PR section");
-  assert.ok(pinnedIdx > historyScrollIdx, "Pinned section must be inside the history scroll container");
-  assert.ok(reviewsIdx > pinnedIdx, "Reviews section must be inside the same history scroll container following conversations");
-  assert.ok(settingsIdx > reviewsIdx, "Bottom settings controls must follow the history scroll area");
+  assert.ok(historyScrollIdx > -1, "Scrollable main navigation container must exist");
+  assert.ok(navIdx > historyScrollIdx, "Main navigation must scroll inside the scrollable main container");
+  assert.ok(prSectionIdx > navIdx, "GitHub PR section must follow main navigation inside scrollable main");
+  assert.ok(pinnedIdx > prSectionIdx, "Pinned section must be inside the same scrollable container");
+  assert.ok(reviewsIdx > pinnedIdx, "Reviews section must follow conversations inside the scrollable container");
+  assert.ok(bottomIdx > reviewsIdx, "Fixed bottom section must sit cleanly after the scrollable main section");
+  assert.ok(settingsIdx > bottomIdx && accountIdx > settingsIdx, "Settings must sit immediately above Account row in fixed bottom section");
+});
+
+test("AccountDropdown defines required menu actions and omits subscription/billing entries", () => {
+  const dropdownPath = path.resolve(import.meta.dirname, "../layout/AccountDropdown.tsx");
+  assert.ok(fs.existsSync(dropdownPath), "AccountDropdown.tsx must exist");
+  const src = fs.readFileSync(dropdownPath, "utf8");
+
+  for (const label of ["Personalization", "Profile", "Settings", "Help", "Log out"]) {
+    assert.ok(src.includes(label), `AccountDropdown must include menu item: ${label}`);
+  }
+  for (const forbidden of ["Upgrade", "Billing", "Pricing", "Plus", "Pro", "Go"]) {
+    assert.ok(
+      !new RegExp(`\\b${forbidden}\\b`).test(src),
+      `AccountDropdown must NOT include subscription term: ${forbidden}`
+    );
+  }
+  assert.ok(src.includes("Escape"), "AccountDropdown must close on Escape");
+  assert.ok(src.includes("mousedown"), "AccountDropdown must close on outside click");
+  assert.ok(src.includes("createPortal"), "AccountDropdown must portal to avoid sidebar overflow clipping");
 });
 
 test("Sidebar.tsx layout enforces a single shared history scroll container without nested overflow-y-auto elements", () => {

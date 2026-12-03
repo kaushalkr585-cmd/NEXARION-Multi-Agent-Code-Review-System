@@ -6,15 +6,17 @@ import React, {
   useState,
 } from "react";
 import type { Conversation, NavView, Review, User } from "../../types";
+import type { ResourceType } from "../modals/ResourceModal";
 import { ConversationContextMenu } from "../chat/ConversationContextMenu";
 import { DeleteConfirmModal, ShareModal } from "../chat/ConversationModals";
+import { AccountDropdown, type AccountMenuSettingsTarget } from "./AccountDropdown";
+import { UserAvatar } from "./UserAvatar";
 import {
   AgentIcon,
   ChatIcon,
   FlagIcon,
   HistoryIcon,
   LogoIcon,
-  LogoutIcon,
   OverviewIcon,
   PlusIcon,
   PrIcon,
@@ -45,6 +47,8 @@ interface SidebarProps {
   reviews: Review[];
   user: User | null;
   onOpenSettings: () => void;
+  onOpenSettingsSection?: (section: AccountMenuSettingsTarget) => void;
+  onOpenHelpResource?: (resource: ResourceType) => void;
   onLogout: () => void;
   onOpenAuth: () => void;
   isLoadingConversations?: boolean;
@@ -95,6 +99,8 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(
     reviews,
     user,
     onOpenSettings,
+    onOpenSettingsSection,
+    onOpenHelpResource,
     onLogout,
     onOpenAuth,
     isLoadingConversations = false,
@@ -133,6 +139,15 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(
     const [collapsedSections, setCollapsedSections] = useState<
       Record<string, boolean>
     >({});
+    const [accountMenuSource, setAccountMenuSource] = useState<
+      "expanded" | "collapsed" | null
+    >(null);
+    const expandedAccountBtnRef = useRef<HTMLButtonElement | null>(null);
+    const collapsedAccountBtnRef = useRef<HTMLButtonElement | null>(null);
+
+    useEffect(() => {
+      setAccountMenuSource(null);
+    }, [isCollapsed, user?.id]);
 
     const isDraggingRef = useRef(false);
     const dragStartXRef = useRef(0);
@@ -594,34 +609,24 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(
               {/* User Profile / Avatar */}
               {user ? (
                 <button
+                  ref={collapsedAccountBtnRef}
                   type="button"
-                  onClick={onOpenSettings}
+                  onClick={() =>
+                    setAccountMenuSource((prev) =>
+                      prev === "collapsed" ? null : "collapsed",
+                    )
+                  }
+                  aria-haspopup="menu"
+                  aria-expanded={accountMenuSource === "collapsed"}
                   className="relative group w-10 h-10 rounded-xl flex items-center justify-center hover:bg-white/10 transition-colors cursor-pointer"
                   aria-label={`User profile: ${user.name}`}
                 >
-                  {user.avatar_url ? (
-                    <img
-                      src={user.avatar_url}
-                      alt={user.name}
-                      className="w-7 h-7 rounded-full object-cover border border-white/20"
-                      onError={(e) => {
-                        (e.currentTarget as HTMLElement).style.display = "none";
-                        const fallback =
-                          e.currentTarget.parentElement?.querySelector(
-                            ".avatar-fallback-rail",
-                          );
-                        if (fallback)
-                          (fallback as HTMLElement).classList.remove("hidden");
-                      }}
-                    />
-                  ) : null}
-                  <div
-                    className={`avatar-fallback-rail w-7 h-7 rounded-full bg-neutral-800 border border-white/20 items-center justify-center text-xs font-semibold text-white ${
-                      user.avatar_url ? "hidden" : "flex"
-                    }`}
-                  >
-                    {user.name ? user.name.charAt(0).toUpperCase() : "U"}
-                  </div>
+                  <UserAvatar
+                    name={user.name}
+                    avatarUrl={user.avatar_url}
+                    sizeClass="w-8 h-8"
+                    textClass="text-xs"
+                  />
                   <RailTooltip label={user.name || user.email || "Account"} />
                 </button>
               ) : (
@@ -680,11 +685,12 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(
             />
           )}
 
-          <div className="p-3.5 sm:p-4 pt-[max(0.875rem,env(safe-area-inset-top))] border-b border-white/10 flex-shrink-0">
-            <div className="flex items-center justify-between mb-3.5">
+          {/* Compact Fixed Brand Header */}
+          <div className="px-3.5 sm:px-4 py-3 pt-[max(0.75rem,env(safe-area-inset-top))] border-b border-white/10 flex-shrink-0">
+            <div className="flex items-center justify-between">
               <div className="flex-1 min-w-0 select-none">
                 <div className="flex items-center gap-2.5">
-                  <LogoIcon size={27}/>
+                  <LogoIcon size={27} />
                   <span className="font-semibold text-[15px] tracking-wider text-white">
                     NEXARION
                   </span>
@@ -741,128 +747,138 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(
                 </button>
               )}
             </div>
-
-            <div className="flex gap-2">
-              <button
-                onClick={() => {
-                  onNewChat();
-                  if (onCloseMobile) onCloseMobile();
-                }}
-                className="flex-1 flex items-center justify-center gap-1.5 min-h-[44px] py-2 px-3 text-xs font-medium rounded-xl bg-white/10 hover:bg-white/15 active:bg-white/20 text-white border border-white/15 transition-all shadow-sm cursor-pointer"
-                title="Start a new conversation thread"
-              >
-                <PlusIcon className="w-4 h-4" />
-                <span className="text-[13px] sm:text-sm font-medium">
-                  New Chat
-                </span>
-              </button>
-              <button
-                onClick={() => {
-                  onNewReview();
-                  if (onCloseMobile) onCloseMobile();
-                }}
-                className="flex items-center justify-center gap-1 min-h-[44px] py-2 px-3 text-[13px] sm:text-sm font-medium rounded-xl bg-white/5 hover:bg-white/10 active:bg-white/20 text-neutral-300 hover:text-white border border-white/10 transition-all cursor-pointer"
-                title="Review a new code diff"
-              >
-                <span>+ Review</span>
-              </button>
-            </div>
-
-            {onOpenSearch && (
-              <button
-                type="button"
-                onClick={() => {
-                  onOpenSearch();
-                  if (onCloseMobile) onCloseMobile();
-                }}
-                className="w-full mt-2.5 flex items-center justify-between min-h-[38px] px-3 py-1.5 text-xs text-neutral-400 hover:text-white bg-white/[0.04] hover:bg-white/[0.08] active:bg-white/10 border border-white/10 rounded-xl transition-all cursor-pointer group"
-                title="Search chats (Ctrl + K)"
-                aria-label="Search chats"
-              >
-                <div className="flex items-center gap-2.5">
-                  <SearchIcon className="w-4 h-4 text-neutral-400 group-hover:text-white transition-colors" />
-                  <span className="text-[13px] font-medium">Search chats</span>
-                </div>
-                <kbd className="hidden sm:inline-flex items-center gap-0.5 px-1.5 py-0.5 text-[10px] font-mono text-neutral-400 bg-white/5 rounded border border-white/10">
-                  <span className="text-[9px]">Ctrl</span> K
-                </kbd>
-              </button>
-            )}
           </div>
 
-          {/* Fixed Primary Navigation */}
-          <nav
-            className="px-3 py-2 border-b border-white/10 space-y-0.5 flex-shrink-0"
-            aria-label="Main navigation"
-          >
-            {navItems.map((item) => {
-              const Icon = item.icon;
-              const isActive = currentView === item.id;
-              return (
-                <button
-                  key={item.id}
-                  onClick={() => {
-                    onSelectView(item.id);
-                    if (onCloseMobile) onCloseMobile();
-                  }}
-                  className={`w-full min-h-[38px] sm:min-h-[40px] flex items-center gap-3 px-3 py-1.5 text-[13px] font-medium rounded-xl transition-colors text-left cursor-pointer ${
-                    isActive
-                      ? "bg-white/12 text-white border border-white/20 shadow-sm"
-                      : "text-neutral-400 hover:text-neutral-200 hover:bg-white/5"
-                  }`}
-                >
-                  <Icon
-                    className={`w-[17px] h-[17px] flex-shrink-0 ${isActive ? "text-white" : "text-neutral-400"}`}
-                  />
-                  <span className="truncate">{item.label}</span>
-                  {Boolean(item.badgeCount && item.badgeCount > 0) && (
-                    <span className="ml-auto px-1.5 py-0.5 rounded-full text-[10px] font-mono font-semibold bg-amber-500/20 text-amber-300 border border-amber-500/30">
-                      {item.badgeCount}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-          </nav>
-
-          {/* Fixed GitHub PR Section */}
-          {onOpenGitHub && (
-            <div
-              data-testid="sidebar-github-pr-section"
-              className="px-3 py-2 border-b border-white/10 flex-shrink-0 bg-black/40"
-            >
-              <button
-                type="button"
-                onClick={() => {
-                  onOpenGitHub();
-                  if (onCloseMobile) onCloseMobile();
-                }}
-                className="w-full flex items-center justify-between px-3 py-2 rounded-lg bg-white/[0.03] hover:bg-white/[0.08] active:bg-white/15 border border-white/10 text-xs text-neutral-300 hover:text-white transition-colors cursor-pointer"
-                title="Open GitHub Pull Requests"
-              >
-                <div className="flex items-center gap-2">
-                  <svg
-                    className="w-4 h-4 text-neutral-400"
-                    viewBox="0 0 16 16"
-                    fill="currentColor"
-                  >
-                    <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.012 8.012 0 0 0 16 8c0-4.42-3.58-8-8-8z" />
-                  </svg>
-                  <span className="font-medium">GitHub PRs</span>
-                </div>
-                <span className="text-[10px] text-neutral-500 font-mono">
-                  Review →
-                </span>
-              </button>
-            </div>
-          )}
-
-          {/* Single Scrollable History Wrapper (Pinned + Conversations + Reviews scroll together) */}
+          {/* 1. Independent Scrollable Main Navigation & History */}
           <div
             data-testid="sidebar-history-scroll"
-            className="flex-1 min-h-0 overflow-y-auto overscroll-y-contain px-3 py-2.5 space-y-4"
-            aria-label="History and Reviews"
+            className="sidebar-scroll-area flex-1 min-h-0 overflow-y-auto overscroll-y-contain overflow-x-hidden px-3 py-3 space-y-3.5"
+            aria-label="Main navigation and conversation history"
           >
+            {/* New Chat, Review & Search */}
+            <div className="space-y-2">
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onNewChat();
+                    if (onCloseMobile) onCloseMobile();
+                  }}
+                  className="flex-1 flex items-center justify-center gap-1.5 min-h-[42px] py-2 px-3 text-xs font-medium rounded-xl bg-white/10 hover:bg-white/15 active:bg-white/20 text-white border border-white/15 transition-all shadow-sm cursor-pointer"
+                  title="Start a new conversation thread"
+                >
+                  <PlusIcon className="w-4 h-4" />
+                  <span className="text-[13px] sm:text-sm font-medium">
+                    New Chat
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onNewReview();
+                    if (onCloseMobile) onCloseMobile();
+                  }}
+                  className="flex items-center justify-center gap-1 min-h-[42px] py-2 px-3 text-[13px] sm:text-sm font-medium rounded-xl bg-white/5 hover:bg-white/10 active:bg-white/20 text-neutral-300 hover:text-white border border-white/10 transition-all cursor-pointer"
+                  title="Review a new code diff"
+                >
+                  <span>+ Review</span>
+                </button>
+              </div>
+
+              {onOpenSearch && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onOpenSearch();
+                    if (onCloseMobile) onCloseMobile();
+                  }}
+                  className="w-full flex items-center justify-between min-h-[38px] px-3 py-1.5 text-xs text-neutral-400 hover:text-white bg-white/[0.04] hover:bg-white/[0.08] active:bg-white/10 border border-white/10 rounded-xl transition-all cursor-pointer group"
+                  title="Search chats (Ctrl + K)"
+                  aria-label="Search chats"
+                >
+                  <div className="flex items-center gap-2.5">
+                    <SearchIcon className="w-4 h-4 text-neutral-400 group-hover:text-white transition-colors" />
+                    <span className="text-[13px] font-medium">
+                      Search chats
+                    </span>
+                  </div>
+                  <kbd className="hidden sm:inline-flex items-center gap-0.5 px-1.5 py-0.5 text-[10px] font-mono text-neutral-400 bg-white/5 rounded border border-white/10">
+                    <span className="text-[9px]">Ctrl</span> K
+                  </kbd>
+                </button>
+              )}
+            </div>
+
+            {/* Navigation Items */}
+            <nav
+              className="pt-2 border-t border-white/10 space-y-0.5"
+              aria-label="Main navigation"
+            >
+              {navItems.map((item) => {
+                const Icon = item.icon;
+                const isActive = currentView === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => {
+                      onSelectView(item.id);
+                      if (onCloseMobile) onCloseMobile();
+                    }}
+                    className={`w-full min-h-[38px] flex items-center gap-3 px-3 py-1.5 text-[13px] font-medium rounded-xl transition-colors text-left cursor-pointer ${
+                      isActive
+                        ? "bg-white/12 text-white border border-white/20 shadow-sm"
+                        : "text-neutral-400 hover:text-neutral-200 hover:bg-white/5"
+                    }`}
+                  >
+                    <Icon
+                      className={`w-[17px] h-[17px] flex-shrink-0 ${isActive ? "text-white" : "text-neutral-400"}`}
+                    />
+                    <span className="truncate">{item.label}</span>
+                    {Boolean(item.badgeCount && item.badgeCount > 0) && (
+                      <span className="ml-auto px-1.5 py-0.5 rounded-full text-[10px] font-mono font-semibold bg-amber-500/20 text-amber-300 border border-amber-500/30">
+                        {item.badgeCount}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </nav>
+
+            {/* GitHub PR Integration Entry */}
+            {onOpenGitHub && (
+              <div
+                data-testid="sidebar-github-pr-section"
+                className="pt-2 border-t border-white/10"
+              >
+                <button
+                  type="button"
+                  onClick={() => {
+                    onOpenGitHub();
+                    if (onCloseMobile) onCloseMobile();
+                  }}
+                  className="w-full flex items-center justify-between px-3 py-2 rounded-xl bg-white/[0.03] hover:bg-white/[0.08] active:bg-white/15 border border-white/10 text-xs text-neutral-300 hover:text-white transition-colors cursor-pointer"
+                  title="Open GitHub Pull Requests"
+                >
+                  <div className="flex items-center gap-2">
+                    <svg
+                      className="w-4 h-4 text-neutral-400"
+                      viewBox="0 0 16 16"
+                      fill="currentColor"
+                    >
+                      <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.012 8.012 0 0 0 16 8c0-4.42-3.58-8-8-8z" />
+                    </svg>
+                    <span className="font-medium">GitHub PRs</span>
+                  </div>
+                  <span className="text-[10px] text-neutral-500 font-mono">
+                    Review →
+                  </span>
+                </button>
+              </div>
+            )}
+
+            {/* Projects, Recent Conversations & Review History */}
+            <div className="pt-2 border-t border-white/10 space-y-3">
             {/* Active / Archived Toggle */}
             <div className="space-y-2">
               <div className="flex items-center p-0.5 bg-white/[0.04] rounded-lg border border-white/10 text-xs sm:text-[13px]">
@@ -1148,78 +1164,123 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(
                 </div>
               </div>
             )}
+            </div>
           </div>
 
-          <div className="p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] border-t border-white/10 bg-black/40 space-y-2 flex-shrink-0">
+          {/* 2. Fixed Bottom Section: Settings + User Account Row */}
+          <div
+            data-testid="sidebar-bottom-section"
+            className="flex-shrink-0 flex flex-col gap-1 px-2.5 py-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] border-t border-white/10 bg-[#070707]/95 backdrop-blur-sm"
+          >
             <button
+              type="button"
               onClick={() => {
-                onOpenSettings();
+                setAccountMenuSource(null);
+                if (onOpenSettingsSection) {
+                  onOpenSettingsSection("all");
+                } else {
+                  onOpenSettings();
+                }
                 if (onCloseMobile) onCloseMobile();
               }}
-              className={`w-full min-h-[44px] flex items-center gap-3 px-3.5 py-2.5 text-[13px] sm:text-sm font-medium rounded-xl transition-all text-left cursor-pointer ${
+              className={`w-full min-h-[40px] flex items-center gap-3 px-2.5 py-2 text-[13px] font-medium rounded-xl transition-colors text-left cursor-pointer ${
                 currentView === "settings"
                   ? "bg-white/12 text-white border border-white/20"
-                  : "text-neutral-400 hover:text-neutral-200 hover:bg-white/5 active:bg-white/10"
+                  : "text-neutral-400 hover:text-neutral-200 hover:bg-white/[0.06] active:bg-white/[0.1]"
               }`}
             >
-              <SettingsIcon className="w-[18px] h-[18px] text-neutral-400" />
+              <SettingsIcon className="w-[18px] h-[18px] text-neutral-400 flex-shrink-0" />
               <span>Settings</span>
             </button>
 
             {user ? (
-              <div className="flex items-center justify-between p-2 rounded-lg bg-white/5 border border-white/10">
-                <div className="flex items-center gap-2.5 min-w-0">
-                  {user.avatar_url ? (
-                    <img
-                      src={user.avatar_url}
-                      alt={user.name}
-                      className="w-8 h-8 rounded-full object-cover border border-white/20 flex-shrink-0"
-                      onError={(e) => {
-                        (e.currentTarget as HTMLElement).style.display = "none";
-                        const fallback =
-                          e.currentTarget.parentElement?.querySelector(
-                            ".avatar-fallback",
-                          );
-                        if (fallback)
-                          (fallback as HTMLElement).classList.remove("hidden");
-                      }}
-                    />
-                  ) : null}
-                  <div
-                    className={`avatar-fallback w-8 h-8 rounded-full bg-neutral-800 border border-white/20 items-center justify-center text-xs font-semibold text-white flex-shrink-0 ${
-                      user.avatar_url ? "hidden" : "flex"
-                    }`}
-                  >
-                    {user.name ? user.name.charAt(0).toUpperCase() : "U"}
-                  </div>
-                  <div className="min-w-0">
-                    <div className="text-sm font-semibold text-white truncate">
-                      {user.name}
-                    </div>
-                    <div className="text-xs text-neutral-400 font-mono truncate">
-                      {user.email}
-                    </div>
-                  </div>
-                </div>
-                <button
-                  onClick={onLogout}
-                  className="text-neutral-400 hover:text-white p-1 rounded hover:bg-white/10 transition-colors flex-shrink-0 ml-1 cursor-pointer"
-                  title="Log out"
-                  aria-label="Log out"
+              <button
+                ref={expandedAccountBtnRef}
+                type="button"
+                onClick={() =>
+                  setAccountMenuSource((prev) =>
+                    prev === "expanded" ? null : "expanded",
+                  )
+                }
+                aria-haspopup="menu"
+                aria-expanded={accountMenuSource === "expanded"}
+                aria-label={`Account menu for ${user.name}`}
+                data-testid="sidebar-account-trigger"
+                className={`w-full min-h-[46px] flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl text-left transition-colors cursor-pointer group ${
+                  accountMenuSource === "expanded"
+                    ? "bg-white/[0.08]"
+                    : "hover:bg-white/[0.06] active:bg-white/[0.1]"
+                }`}
+              >
+                <UserAvatar
+                  name={user.name}
+                  avatarUrl={user.avatar_url}
+                  sizeClass="w-9 h-9"
+                  textClass="text-xs"
+                />
+                <span className="flex-1 min-w-0 text-[13px] font-medium text-neutral-100 truncate">
+                  {user.name || "User"}
+                </span>
+                <svg
+                  className={`w-4 h-4 text-neutral-500 group-hover:text-neutral-300 flex-shrink-0 transition-transform duration-150 ${
+                    accountMenuSource === "expanded"
+                      ? "rotate-180 text-neutral-200"
+                      : ""
+                  }`}
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
                 >
-                  <LogoutIcon className="w-4 h-4" />
-                </button>
-              </div>
+                  <polyline points="18 15 12 9 6 15" />
+                </svg>
+              </button>
             ) : (
               <button
+                type="button"
                 onClick={onOpenAuth}
-                className="w-full py-2 px-3 text-xs font-medium text-center rounded-lg bg-white/10 hover:bg-white/15 text-white border border-white/15 transition-all cursor-pointer"
+                className="w-full py-2.5 px-3 text-xs font-medium text-center rounded-xl bg-white/10 hover:bg-white/15 text-white border border-white/15 transition-all cursor-pointer"
               >
                 Sign In / Register
               </button>
             )}
           </div>
         </aside>
+
+        {user && (
+          <AccountDropdown
+            isOpen={accountMenuSource !== null}
+            user={user}
+            triggerRef={
+              accountMenuSource === "collapsed"
+                ? collapsedAccountBtnRef
+                : expandedAccountBtnRef
+            }
+            placement={accountMenuSource === "collapsed" ? "right" : "top"}
+            onClose={() => setAccountMenuSource(null)}
+            onNavigateSettings={(section) => {
+              if (onOpenSettingsSection) {
+                onOpenSettingsSection(section);
+              } else {
+                onOpenSettings();
+              }
+              if (onCloseMobile) onCloseMobile();
+            }}
+            onOpenHelpResource={(resource) => {
+              if (onOpenHelpResource) {
+                onOpenHelpResource(resource);
+              }
+              if (onCloseMobile) onCloseMobile();
+            }}
+            onLogout={() => {
+              onLogout();
+              if (onCloseMobile) onCloseMobile();
+            }}
+          />
+        )}
 
         {menuState && (
           <ConversationContextMenu

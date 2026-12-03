@@ -39,7 +39,7 @@ import { OverviewPage } from "./pages/OverviewPage";
 import { PullRequestsPage } from "./pages/PullRequestsPage";
 import { AgentsPage } from "./pages/AgentsPage";
 import { HistoryPage } from "./pages/HistoryPage";
-import { SettingsPage } from "./pages/SettingsPage";
+import { SettingsPage, type AccountSectionKey } from "./pages/SettingsPage";
 import { AdminFeedbackPage } from "./pages/AdminFeedbackPage";
 import { ReviewComposerModal } from "./components/reviews/ReviewComposerModal";
 import { ReviewDetailModal } from "./components/reviews/ReviewDetailModal";
@@ -190,6 +190,7 @@ export const App: React.FC = () => {
   const [authNotice, setAuthNotice] = useState<string | null>(null);
   const [pendingReauthToken, setPendingReauthToken] = useState<string | null>(null);
   const [pendingReauthError, setPendingReauthError] = useState<string | null>(null);
+  const [settingsSection, setSettingsSection] = useState<AccountSectionKey>("all");
   const [activeResource, setActiveResource] = useState<ResourceType | null>(null);
   const [isGitHubModalOpen, setIsGitHubModalOpen] = useState(false);
   const [isSearchOpen, setIsSearchOpen] = useState(false);
@@ -2343,6 +2344,7 @@ export const App: React.FC = () => {
                   type="button"
                   onClick={() => {
                     setIsMobileMenuOpen(false);
+                    setSettingsSection("all");
                     navigateTo("settings");
                   }}
                   className="w-full flex items-center gap-2.5 px-3.5 py-2.5 text-left text-neutral-300 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
@@ -2378,7 +2380,15 @@ export const App: React.FC = () => {
           user={user}
           adminNewFeedbackCount={adminNewFeedbackCount}
           isLoadingConversations={isLoadingConversations}
-          onOpenSettings={() => handleSelectView("settings")}
+          onOpenSettings={() => {
+            setSettingsSection("all");
+            handleSelectView("settings");
+          }}
+          onOpenSettingsSection={(section) => {
+            setSettingsSection(section);
+            handleSelectView("settings");
+          }}
+          onOpenHelpResource={(resource) => setActiveResource(resource)}
           onLogout={handleLogout}
           onOpenAuth={() => setIsAuthOpen(true)}
           isMobileOpen={isMobileNavOpen}
@@ -2599,6 +2609,7 @@ export const App: React.FC = () => {
               <div className="flex-1 flex flex-col w-full h-full min-h-0 overflow-y-auto overscroll-y-contain">
                 <SettingsPage
                   user={user}
+                  initialSection={settingsSection}
                   onUserUpdated={(updatedUser) => {
                     setUser(updatedUser);
                     try {
