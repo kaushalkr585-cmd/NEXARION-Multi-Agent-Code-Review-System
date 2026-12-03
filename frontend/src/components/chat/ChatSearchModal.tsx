@@ -13,18 +13,29 @@ interface ChatSearchModalProps {
  * Renders text with search query occurrences highlighted with a subtle background.
  */
 function HighlightMatches({ text, query }: { text: string; query: string }) {
-  if (!query.trim() || !text) {
+  const clean = query.trim();
+  if (!clean || !text) {
     return <span>{text}</span>;
   }
 
-  const escaped = query.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const regex = new RegExp(`(${escaped})`, "gi");
-  const parts = text.split(regex);
+  const terms = Array.from(new Set(clean.split(/\s+/).filter(Boolean))).sort(
+    (a, b) => b.length - a.length
+  );
+  if (terms.length === 0) {
+    return <span>{text}</span>;
+  }
+
+  const pattern = terms
+    .map((term) => term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+    .join("|");
+  const splitRegex = new RegExp(`(${pattern})`, "gi");
+  const exactRegex = new RegExp(`^(?:${pattern})$`, "i");
+  const parts = text.split(splitRegex);
 
   return (
     <span>
       {parts.map((part, i) =>
-        regex.test(part) ? (
+        part && exactRegex.test(part) ? (
           <mark
             key={i}
             className="bg-white/30 text-white font-medium rounded-xs px-0.5"
@@ -72,68 +83,152 @@ export const ChatSearchModal: React.FC<ChatSearchModalProps> = ({
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<ConversationSearchResult[]>([]);
   const [isLoading, setIsLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [hasSearched, setHasSearched] = useState(false);
 
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const requestSeqRef = useRef(0);
 
-  // Focus input whenever modal opens
+  const cancelPendingSearch = useCallback(() => {
+    if (debounceTimerRef.current) {
+      clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+      abortControllerRef.current = null;
+    }
+    requestSeqRef.current += 1;
+  }, []);
+
+  const executeSearch = useCallback(
+    async (rawTerm: string) => {
+      const normalized = rawTerm.trim().replace(/\s+/g, " ");
+      if (!normalized) {
+        cancelPendingSearch();
+        setResults([]);
+        setError(null);
+        setIsLoading(false);
+        setHasSearched(false);
+        setSelectedIndex(0);
+        return;
+      }
+
+      if (abortControllerRef.current) {
+        abortControllerRef.current.abort();
+      }
+      const controller = new AbortController();
+      abortControllerRef.current = controller;
+      const seq = ++requestSeqRef.current;
+
+      setIsLoading(true);
+      setError(null);
+
+      try {
+        const data = await conversationApi.search(normalized, 25, {
+          includeArchived: true,
+          signal: controller.signal,
+        });
+        if (seq !== requestSeqRef.current || controller.signal.aborted) {
+          return;
+        }
+        setResults(data);
+        setError(null);
+        setSelectedIndex(0);
+        setHasSearched(true);
+      } catch (err) {
+        if (
+          controller.signal.aborted ||
+          (err instanceof DOMException && err.name === "AbortError") ||
+          (err as { name?: string })?.name === "AbortError"
+        ) {
+          return;
+        }
+        if (seq !== requestSeqRef.current) {
+          return;
+        }
+        console.error("Conversation search failed:", err);
+        const message =
+          err instanceof Error && err.message.trim()
+            ? err.message
+            : "Failed to search conversations. Please try again.";
+        setError(message);
+        setResults([]);
+        setHasSearched(true);
+      } finally {
+        if (seq === requestSeqRef.current && !controller.signal.aborted) {
+          setIsLoading(false);
+        }
+      }
+    },
+    [cancelPendingSearch]
+  );
+
+  // Focus input when opening and clean up pending requests when closing
   useEffect(() => {
     if (isOpen) {
+      cancelPendingSearch();
       setQuery("");
       setResults([]);
+      setError(null);
+      setIsLoading(false);
       setSelectedIndex(0);
       setHasSearched(false);
-      setTimeout(() => {
+      const focusTimer = setTimeout(() => {
         inputRef.current?.focus();
       }, 50);
+      return () => clearTimeout(focusTimer);
     }
-  }, [isOpen]);
+    cancelPendingSearch();
+    return undefined;
+  }, [isOpen, cancelPendingSearch]);
 
-  // Debounced search
+  // Debounced search (300ms) with cancellation & race-condition protection
   useEffect(() => {
     if (!isOpen) return;
 
-    const trimmed = query.trim();
+    const trimmed = query.trim().replace(/\s+/g, " ");
     if (!trimmed) {
+      cancelPendingSearch();
       setResults([]);
+      setError(null);
       setIsLoading(false);
       setHasSearched(false);
       setSelectedIndex(0);
       return;
     }
 
-    setIsLoading(true);
     if (debounceTimerRef.current) {
       clearTimeout(debounceTimerRef.current);
     }
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+      abortControllerRef.current = null;
+    }
 
-    debounceTimerRef.current = setTimeout(async () => {
-      try {
-        const data = await conversationApi.search(trimmed, 25);
-        setResults(data);
-        setSelectedIndex(0);
-        setHasSearched(true);
-      } catch (err) {
-        console.error("Conversation search failed:", err);
-        setResults([]);
-        setHasSearched(true);
-      } finally {
-        setIsLoading(false);
-      }
-    }, 200);
+    setIsLoading(true);
+    setError(null);
+
+    debounceTimerRef.current = setTimeout(() => {
+      debounceTimerRef.current = null;
+      void executeSearch(trimmed);
+    }, 300);
 
     return () => {
       if (debounceTimerRef.current) {
         clearTimeout(debounceTimerRef.current);
+        debounceTimerRef.current = null;
       }
     };
-  }, [query, isOpen]);
+  }, [query, isOpen, cancelPendingSearch, executeSearch]);
 
   // Handle keyboard navigation
   const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (e.nativeEvent.isComposing) return;
     if (e.key === "Escape") {
       e.preventDefault();
       onClose();
@@ -148,8 +243,8 @@ export const ChatSearchModal: React.FC<ChatSearchModalProps> = ({
         results.length > 0 ? (prev - 1 + results.length) % results.length : 0
       );
     } else if (e.key === "Enter") {
-      e.preventDefault();
       if (results.length > 0 && results[selectedIndex]) {
+        e.preventDefault();
         handleSelect(results[selectedIndex].id);
       }
     }
@@ -245,9 +340,11 @@ export const ChatSearchModal: React.FC<ChatSearchModalProps> = ({
           )}
         </div>
 
-        {/* Results / Empty States */}
+        {/* Results / Empty / Loading / Error States */}
         <div
           ref={listRef}
+          role="listbox"
+          aria-label="Conversation search results"
           className="flex-1 overflow-y-auto overscroll-contain p-2 sm:p-2.5 divide-y divide-white/5 space-y-1"
         >
           {query.trim().length === 0 ? (
@@ -269,16 +366,42 @@ export const ChatSearchModal: React.FC<ChatSearchModalProps> = ({
                 <span>Esc to close</span>
               </div>
             </div>
+          ) : error ? (
+            <div className="py-10 px-4 text-center" role="alert">
+              <div className="w-10 h-10 rounded-full bg-red-500/10 border border-red-500/20 flex items-center justify-center mx-auto mb-3 text-red-400">
+                <CloseIcon className="w-5 h-5" />
+              </div>
+              <h3 className="text-sm font-medium text-white mb-1">
+                Unable to search conversations
+              </h3>
+              <p className="text-xs text-red-300/90 max-w-sm mx-auto leading-relaxed">
+                {error}
+              </p>
+              <button
+                type="button"
+                onClick={() => void executeSearch(query)}
+                className="mt-4 px-3 py-1.5 text-xs font-medium text-white bg-white/10 hover:bg-white/15 border border-white/15 rounded-lg transition-colors cursor-pointer"
+              >
+                Try again
+              </button>
+            </div>
+          ) : isLoading && results.length === 0 ? (
+            <div className="py-12 px-4 text-center">
+              <div className="w-6 h-6 mx-auto mb-3 border-2 border-white/15 border-t-white/70 rounded-full animate-spin" />
+              <p className="text-xs text-neutral-400">
+                Searching conversation history...
+              </p>
+            </div>
           ) : results.length === 0 && hasSearched && !isLoading ? (
             <div className="py-12 px-4 text-center">
               <div className="w-10 h-10 rounded-full bg-white/5 border border-white/10 flex items-center justify-center mx-auto mb-3 text-neutral-400">
                 <ChatIcon className="w-5 h-5" />
               </div>
               <h3 className="text-sm font-medium text-white mb-1">
-                No conversations found
+                No conversations found.
               </h3>
               <p className="text-xs text-neutral-400 max-w-sm mx-auto leading-relaxed">
-                No chats matched <span className="text-white font-mono">"{query.trim()}"</span>. Try searching for other terms or topics.
+                No chats matched <span className="text-white font-mono">"{query.trim()}"</span>. Try different keywords or check your spelling.
               </p>
             </div>
           ) : (
@@ -288,6 +411,8 @@ export const ChatSearchModal: React.FC<ChatSearchModalProps> = ({
                 <div
                   key={item.id}
                   data-index={idx}
+                  role="option"
+                  aria-selected={isSelected}
                   onClick={() => handleSelect(item.id)}
                   onMouseEnter={() => setSelectedIndex(idx)}
                   className={`w-full p-3 rounded-xl text-left transition-colors cursor-pointer group flex flex-col gap-1.5 ${
@@ -295,7 +420,6 @@ export const ChatSearchModal: React.FC<ChatSearchModalProps> = ({
                       ? "bg-white/10 border border-white/15"
                       : "hover:bg-white/5 border border-transparent"
                   }`}
-                  role="button"
                   tabIndex={0}
                 >
                   <div className="flex items-center justify-between gap-2">
@@ -311,6 +435,11 @@ export const ChatSearchModal: React.FC<ChatSearchModalProps> = ({
                     </div>
 
                     <div className="flex items-center gap-2 flex-shrink-0 text-[11px] text-neutral-400 font-mono">
+                      {item.is_archived && (
+                        <span className="px-1.5 py-0.5 rounded text-[10px] uppercase font-sans font-medium bg-white/10 text-neutral-300 border border-white/10">
+                          Archived
+                        </span>
+                      )}
                       {item.role && (
                         <span
                           className={`px-1.5 py-0.5 rounded text-[10px] uppercase font-sans font-medium ${

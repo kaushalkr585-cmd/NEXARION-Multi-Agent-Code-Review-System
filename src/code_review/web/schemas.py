@@ -400,6 +400,7 @@ class ConversationSearchResult(BaseModel):
     created_at: datetime
     updated_at: datetime
     message_count: int = 0
+    is_archived: bool = False
 
 
 # ============================================================================

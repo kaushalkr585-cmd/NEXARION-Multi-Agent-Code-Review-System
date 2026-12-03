@@ -18,15 +18,21 @@ test("ChatSearchModal source structure & requirements", () => {
   assert.ok(content.includes("ArrowUp"), "Must handle ArrowUp key navigation");
   assert.ok(content.includes("Enter"), "Must handle Enter key to select");
 
-  // Highlight matches
+  // Highlight matches without stateful /g test() alternating bug
   assert.ok(content.includes("HighlightMatches"), "Must have highlight matches functionality");
   assert.ok(content.includes("<mark"), "Must use mark tag with styling for matching text");
+  assert.ok(content.includes("exactRegex"), "Must use a separate non-global regex for part matching");
 
-  // API integration
+  // API integration, debounce, cancellation & error state
   assert.ok(content.includes("conversationApi.search"), "Must call conversationApi.search");
+  assert.ok(content.includes("AbortController"), "Must cancel superseded requests using AbortController");
+  assert.ok(content.includes("requestSeqRef"), "Must guard against stale out-of-order responses");
+  assert.ok(content.includes("300"), "Must debounce search requests by ~300ms");
+  assert.ok(content.includes("includeArchived: true"), "Must search all user chats including archived");
+  assert.ok(content.includes("Unable to search conversations"), "Must display an explicit error state on failure");
 
-  // Empty state handling
-  assert.ok(content.includes("No conversations found"), "Must have empty state for no matches");
+  // Empty & no-results states
+  assert.ok(content.includes("No conversations found."), "Must have empty state for no matches");
   assert.ok(content.includes("Search your conversations"), "Must have prompt state when query is empty");
 });
 

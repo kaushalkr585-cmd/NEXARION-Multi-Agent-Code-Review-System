@@ -469,11 +469,22 @@ export const overviewApi = {
 };
 
 export const conversationApi = {
-  async search(query: string, limit: number = 20): Promise<ConversationSearchResult[]> {
-    const trimmed = query.trim();
+  async search(
+    query: string,
+    limit: number = 25,
+    options?: { includeArchived?: boolean; signal?: AbortSignal }
+  ): Promise<ConversationSearchResult[]> {
+    const trimmed = query.trim().replace(/\s+/g, " ");
     if (!trimmed) return [];
-    const params = new URLSearchParams({ q: trimmed, limit: String(limit) });
-    return request<ConversationSearchResult[]>(`/api/conversations/search?${params.toString()}`);
+    const params = new URLSearchParams({
+      q: trimmed,
+      limit: String(limit),
+      include_archived: String(options?.includeArchived ?? true),
+    });
+    return request<ConversationSearchResult[]>(
+      `/api/conversations/search?${params.toString()}`,
+      { signal: options?.signal }
+    );
   },
 
   async list(includeArchived: boolean = true): Promise<Conversation[]> {

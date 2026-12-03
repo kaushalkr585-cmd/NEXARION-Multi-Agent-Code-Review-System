@@ -24,7 +24,7 @@ from fastapi import (
     status,
 )
 from fastapi.responses import StreamingResponse
-from sqlalchemy import delete, func, select
+from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.orm import Session, selectinload
 
 from code_review.agents.registry import (
@@ -64,7 +64,7 @@ from code_review.observability import (
     StageTimer,
     get_performance_monitor,
 )
-from code_review.web.auth import get_current_user_optional
+from code_review.web.auth import get_current_user, get_current_user_optional
 from code_review.web.error_normalizer import normalize_ai_error
 from code_review.web.schemas import (
     AttachmentContentResponse,
@@ -849,18 +849,39 @@ def list_conversations(
     ]
 
 
-def _extract_snippet(text: str, query: str, radius: int = 50) -> str:
+def _escape_like_pattern(value: str) -> str:
+    """Escape SQL LIKE wildcards so literal %, _, and \\ search accurately."""
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _extract_snippet(
+    text: str,
+    query: str,
+    tokens: list[str] | None = None,
+    radius: int = 55,
+) -> str:
     if not text:
         return ""
     q_lower = query.lower()
     t_lower = text.lower()
     idx = t_lower.find(q_lower)
+    match_len = len(query)
+
+    if idx == -1 and tokens:
+        # Center snippet around the longest matching query keyword if exact phrase isn't adjacent
+        for tok in sorted(tokens, key=len, reverse=True):
+            tok_idx = t_lower.find(tok.lower())
+            if tok_idx != -1:
+                idx = tok_idx
+                match_len = len(tok)
+                break
+
     if idx == -1:
         clean = " ".join(text.split())
         return clean[:120] + ("..." if len(clean) > 120 else "")
 
     start = max(0, idx - radius)
-    end = min(len(text), idx + len(query) + radius)
+    end = min(len(text), idx + match_len + radius)
 
     snippet = text[start:end]
     clean_snippet = " ".join(snippet.split())
@@ -871,84 +892,219 @@ def _extract_snippet(text: str, query: str, radius: int = 50) -> str:
     return clean_snippet
 
 
+def _score_text_match(text: str | None, clean_q_lower: str, token_lowers: list[str]) -> float:
+    """Compute a relevance score for a single text field (title, summary, or message)."""
+    if not text:
+        return 0.0
+    t_lower = text.lower()
+    score = 0.0
+    if clean_q_lower in t_lower:
+        score += 50.0
+        if t_lower == clean_q_lower:
+            score += 40.0
+        elif re.search(rf"(?<!\w){re.escape(clean_q_lower)}(?!\w)", t_lower):
+            score += 15.0
+    matched_tokens = sum(1 for tok in token_lowers if tok in t_lower)
+    if matched_tokens > 0:
+        score += (matched_tokens / len(token_lowers)) * 25.0
+        if matched_tokens == len(token_lowers) and len(token_lowers) > 1:
+            score += 15.0
+    return score
+
+
 @router.get("/search", response_model=list[ConversationSearchResult])
 def search_conversations(
     q: str,
     db: Annotated[Session, Depends(get_db)],
-    user: Annotated[UserRecord | None, Depends(get_current_user_optional)],
+    user: Annotated[UserRecord, Depends(get_current_user)],
     limit: int = 20,
     include_archived: bool = False,
 ) -> list[ConversationSearchResult]:
-    clean_q = q.strip()
+    clean_q = " ".join(q.split())
     if not clean_q:
         return []
 
     safe_limit = max(1, min(limit, 50))
-    user_filter = (
-        (ConversationRecord.user_id == user.id) if user else (ConversationRecord.user_id.is_(None))
-    )
+    candidate_cap = max(safe_limit * 5, 100)
+    tokens = list(dict.fromkeys(clean_q.split()))[:6]
+    clean_q_lower = clean_q.lower()
+    token_lowers = [tok.lower() for tok in tokens]
 
-    # 1. Search conversation titles
-    title_stmt = select(ConversationRecord).filter(
-        user_filter, ConversationRecord.title.ilike(f"%{clean_q}%")
-    )
+    phrase_pattern = f"%{_escape_like_pattern(clean_q)}%"
+    token_patterns = [f"%{_escape_like_pattern(tok)}%" for tok in tokens]
+
+    base_filters = [ConversationRecord.user_id == user.id]
     if not include_archived:
-        title_stmt = title_stmt.filter(ConversationRecord.is_archived.is_(False))
-    title_stmt = title_stmt.order_by(ConversationRecord.updated_at.desc()).limit(safe_limit)
-    title_matches = db.execute(title_stmt).scalars().all()
+        base_filters.append(ConversationRecord.is_archived.is_(False))
 
-    # 2. Search message contents
-    msg_stmt = (
-        select(MessageRecord, ConversationRecord)
-        .join(ConversationRecord, MessageRecord.conversation_id == ConversationRecord.id)
-        .filter(user_filter, MessageRecord.content.ilike(f"%{clean_q}%"))
+    title_or_summary_any = or_(
+        *[
+            or_(
+                ConversationRecord.title.ilike(pat, escape="\\"),
+                ConversationRecord.summary.ilike(pat, escape="\\"),
+            )
+            for pat in token_patterns
+        ]
     )
-    if not include_archived:
-        msg_stmt = msg_stmt.filter(ConversationRecord.is_archived.is_(False))
-    msg_stmt = msg_stmt.order_by(MessageRecord.created_at.desc()).limit(safe_limit * 3)
-    msg_matches = db.execute(msg_stmt).all()
+    meta_stmt = (
+        select(ConversationRecord.id)
+        .filter(*base_filters, title_or_summary_any)
+        .order_by(ConversationRecord.updated_at.desc())
+        .limit(candidate_cap)
+    )
+    meta_conv_ids = list(db.execute(meta_stmt).scalars().all())
 
-    conv_results: dict[str, dict[str, Any]] = {}
+    # Query distinct conversations matching messages so high-volume chats never starve older ones
+    msg_all_tokens_cond = and_(
+        *[MessageRecord.content.ilike(pat, escape="\\") for pat in token_patterns]
+    )
+    msg_exact_conv_stmt = (
+        select(ConversationRecord.id)
+        .join(MessageRecord, MessageRecord.conversation_id == ConversationRecord.id)
+        .filter(*base_filters, or_(MessageRecord.content.ilike(phrase_pattern, escape="\\"), msg_all_tokens_cond))
+        .group_by(ConversationRecord.id)
+        .order_by(func.max(MessageRecord.created_at).desc())
+        .limit(candidate_cap)
+    )
+    candidate_ids_ordered: list[str] = list(dict.fromkeys([
+        *meta_conv_ids,
+        *db.execute(msg_exact_conv_stmt).scalars().all(),
+    ]))
 
-    for conv in title_matches:
-        conv_results[conv.id] = {
-            "conv": conv,
-            "match_type": "title",
-            "snippet": conv.title,
-            "role": None,
-        }
+    # Also catch cross-field multi-term matches (e.g., keyword A in title/msg1, keyword B in msg2)
+    if len(tokens) > 1 and len(candidate_ids_ordered) < candidate_cap:
+        rarest_token_pat = f"%{_escape_like_pattern(max(tokens, key=len))}%"
+        msg_partial_conv_stmt = (
+            select(ConversationRecord.id)
+            .join(MessageRecord, MessageRecord.conversation_id == ConversationRecord.id)
+            .filter(*base_filters, MessageRecord.content.ilike(rarest_token_pat, escape="\\"))
+            .group_by(ConversationRecord.id)
+            .order_by(func.max(MessageRecord.created_at).desc())
+            .limit(candidate_cap)
+        )
+        for cid in db.execute(msg_partial_conv_stmt).scalars().all():
+            if cid not in candidate_ids_ordered:
+                candidate_ids_ordered.append(cid)
 
-    for msg, conv in msg_matches:
-        if conv.id not in conv_results:
-            conv_results[conv.id] = {
-                "conv": conv,
-                "match_type": "message",
-                "snippet": _extract_snippet(msg.content, clean_q),
-                "role": msg.role,
-            }
-        else:
-            entry = conv_results[conv.id]
-            entry["match_type"] = "both"
-            if entry["snippet"] == entry["conv"].title:
-                entry["snippet"] = _extract_snippet(msg.content, clean_q)
-                entry["role"] = msg.role
-
-    if not conv_results:
+    if not candidate_ids_ordered:
         return []
 
-    conv_ids = list(conv_results.keys())
+    candidate_ids_ordered = candidate_ids_ordered[:candidate_cap]
+
+    convs = (
+        db.execute(
+            select(ConversationRecord).filter(
+                ConversationRecord.id.in_(candidate_ids_ordered),
+                ConversationRecord.user_id == user.id,
+            )
+        )
+        .scalars()
+        .all()
+    )
+    conv_map = {c.id: c for c in convs}
+
+    msg_any_token_cond = or_(
+        *[MessageRecord.content.ilike(pat, escape="\\") for pat in token_patterns]
+    )
+    matched_msgs = (
+        db.execute(
+            select(MessageRecord)
+            .filter(
+                MessageRecord.conversation_id.in_(list(conv_map.keys())),
+                msg_any_token_cond,
+            )
+            .order_by(MessageRecord.created_at.desc())
+            .limit(candidate_cap * 10)
+        )
+        .scalars()
+        .all()
+    )
+
+    msgs_by_conv: dict[str, list[MessageRecord]] = {}
+    for msg in matched_msgs:
+        msgs_by_conv.setdefault(msg.conversation_id, []).append(msg)
+
     counts_stmt = (
         select(MessageRecord.conversation_id, func.count(MessageRecord.id))
-        .filter(MessageRecord.conversation_id.in_(conv_ids))
+        .filter(MessageRecord.conversation_id.in_(list(conv_map.keys())))
         .group_by(MessageRecord.conversation_id)
     )
     counts_map = dict(db.execute(counts_stmt).all())
 
-    sorted_entries = sorted(
-        conv_results.values(),
-        key=lambda e: e["conv"].updated_at or e["conv"].created_at,
-        reverse=True,
-    )[:safe_limit]
+    now_ts = datetime.now(UTC).timestamp()
+    scored_entries: list[tuple[float, float, dict[str, Any]]] = []
+
+    for cid, conv in conv_map.items():
+        title_score = _score_text_match(conv.title, clean_q_lower, token_lowers) * 1.4
+        summary_score = _score_text_match(conv.summary, clean_q_lower, token_lowers) * 0.9
+        conv_msgs = msgs_by_conv.get(cid, [])
+
+        # Require every search keyword to appear somewhere across title, summary, or matched messages
+        if len(token_lowers) > 1:
+            combined_lower = " ".join(
+                [
+                    (conv.title or "").lower(),
+                    (conv.summary or "").lower(),
+                    *(m.content.lower() for m in conv_msgs),
+                ]
+            )
+            if not all(tok in combined_lower for tok in token_lowers):
+                continue
+
+        best_msg: MessageRecord | None = None
+        best_msg_score = 0.0
+        for msg in conv_msgs:
+            m_score = _score_text_match(msg.content, clean_q_lower, token_lowers)
+            if m_score > best_msg_score:
+                best_msg_score = m_score
+                best_msg = msg
+
+        has_meta_match = title_score > 0 or summary_score > 0
+        has_msg_match = best_msg is not None and best_msg_score > 0
+        if not has_meta_match and not has_msg_match:
+            continue
+
+        if has_meta_match and has_msg_match:
+            match_type = "both"
+        elif has_meta_match:
+            match_type = "title"
+        else:
+            match_type = "message"
+
+        if best_msg is not None:
+            snippet = _extract_snippet(best_msg.content, clean_q, tokens=tokens)
+            role = best_msg.role
+        elif summary_score > title_score and conv.summary:
+            snippet = _extract_snippet(conv.summary, clean_q, tokens=tokens)
+            role = None
+        else:
+            snippet = conv.title
+            role = None
+
+        ref_dt = conv.updated_at or conv.created_at
+        if ref_dt.tzinfo is None:
+            ref_dt = ref_dt.replace(tzinfo=UTC)
+        recency_ts = ref_dt.timestamp()
+        age_days = max(0.0, (now_ts - recency_ts) / 86400.0)
+        recency_bonus = 18.0 / (1.0 + age_days * 0.25)
+        match_depth_bonus = min(len(conv_msgs), 5) * 3.0
+
+        total_score = title_score + summary_score + best_msg_score + match_depth_bonus + recency_bonus
+        scored_entries.append(
+            (
+                total_score,
+                recency_ts,
+                {
+                    "conv": conv,
+                    "match_type": match_type,
+                    "snippet": snippet,
+                    "role": role,
+                },
+            )
+        )
+
+    scored_entries.sort(key=lambda item: (item[0], item[1]), reverse=True)
+    top_entries = [item[2] for item in scored_entries[:safe_limit]]
 
     return [
         ConversationSearchResult(
@@ -960,8 +1116,9 @@ def search_conversations(
             created_at=entry["conv"].created_at,
             updated_at=entry["conv"].updated_at,
             message_count=counts_map.get(entry["conv"].id, 0),
+            is_archived=bool(entry["conv"].is_archived),
         )
-        for entry in sorted_entries
+        for entry in top_entries
     ]
 
 

@@ -163,6 +163,33 @@ def init_database(max_retries: int = 3, retry_delay: float = 2.0) -> None:
                     )
                 )
 
+        if "conversations" in table_names:
+            conn.execute(
+                text(
+                    "CREATE INDEX IF NOT EXISTS idx_conversations_user_updated "
+                    "ON conversations (user_id, updated_at DESC)"
+                )
+            )
+            conn.execute(
+                text(
+                    "CREATE INDEX IF NOT EXISTS idx_conversations_user_archived_updated "
+                    "ON conversations (user_id, is_archived, updated_at DESC)"
+                )
+            )
+        if "messages" in table_names:
+            conn.execute(
+                text(
+                    "CREATE INDEX IF NOT EXISTS idx_messages_conv_created "
+                    "ON messages (conversation_id, created_at ASC)"
+                )
+            )
+            conn.execute(
+                text(
+                    "CREATE INDEX IF NOT EXISTS idx_messages_conv_created_desc "
+                    "ON messages (conversation_id, created_at DESC)"
+                )
+            )
+
         if conn.dialect.name == "postgresql":
             if "conversation_memories" in table_names:
                 conn.execute(
@@ -174,21 +201,21 @@ def init_database(max_retries: int = 3, retry_delay: float = 2.0) -> None:
             if "conversations" in table_names:
                 conn.execute(
                     text(
-                        "CREATE INDEX IF NOT EXISTS idx_conversations_summary_fts "
-                        "ON conversations USING gin(to_tsvector('english', coalesce(summary, '')))"
+                        "CREATE INDEX IF NOT EXISTS idx_conversations_title_fts "
+                        "ON conversations USING gin(to_tsvector('english', coalesce(title, '')))"
                     )
                 )
                 conn.execute(
                     text(
-                        "CREATE INDEX IF NOT EXISTS idx_conversations_user_archived_updated "
-                        "ON conversations (user_id, is_archived, updated_at DESC)"
+                        "CREATE INDEX IF NOT EXISTS idx_conversations_summary_fts "
+                        "ON conversations USING gin(to_tsvector('english', coalesce(summary, '')))"
                     )
                 )
             if "messages" in table_names:
                 conn.execute(
                     text(
-                        "CREATE INDEX IF NOT EXISTS idx_messages_conv_created "
-                        "ON messages (conversation_id, created_at ASC)"
+                        "CREATE INDEX IF NOT EXISTS idx_messages_content_fts "
+                        "ON messages USING gin(to_tsvector('english', coalesce(content, '')))"
                     )
                 )
 
