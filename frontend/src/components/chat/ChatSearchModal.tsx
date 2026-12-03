@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState, useCallback } from "react";
-import type { ConversationSearchResult } from "../../types";
+import type { Conversation, ConversationSearchResult } from "../../types";
 import { conversationApi } from "../../services/api";
 import { CloseIcon, SearchIcon, ChatIcon } from "../icons/Icons";
 
@@ -7,6 +7,7 @@ interface ChatSearchModalProps {
   isOpen: boolean;
   onClose: () => void;
   onSelectConversation: (id: string) => void;
+  recentConversations?: Conversation[];
 }
 
 /**
@@ -79,10 +80,13 @@ export const ChatSearchModal: React.FC<ChatSearchModalProps> = ({
   isOpen,
   onClose,
   onSelectConversation,
+  recentConversations = [],
 }) => {
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<ConversationSearchResult[]>([]);
+  const [recentResults, setRecentResults] = useState<ConversationSearchResult[]>([]);
   const [isLoading, setIsLoading] = useState(false);
+  const [isLoadingRecent, setIsLoadingRecent] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [hasSearched, setHasSearched] = useState(false);
@@ -91,7 +95,24 @@ export const ChatSearchModal: React.FC<ChatSearchModalProps> = ({
   const listRef = useRef<HTMLDivElement>(null);
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
+  const recentAbortControllerRef = useRef<AbortController | null>(null);
   const requestSeqRef = useRef(0);
+
+  const mapFallbackRecents = useCallback(
+    (items: Conversation[]): ConversationSearchResult[] =>
+      items.slice(0, 25).map((conv) => ({
+        id: conv.id,
+        title: conv.title,
+        match_type: "title",
+        snippet: conv.title,
+        role: null,
+        created_at: conv.created_at,
+        updated_at: conv.updated_at,
+        message_count: conv.message_count ?? 0,
+        is_archived: Boolean(conv.is_archived),
+      })),
+    []
+  );
 
   const cancelPendingSearch = useCallback(() => {
     if (debounceTimerRef.current) {
@@ -103,6 +124,39 @@ export const ChatSearchModal: React.FC<ChatSearchModalProps> = ({
       abortControllerRef.current = null;
     }
     requestSeqRef.current += 1;
+  }, []);
+
+  const fetchRecentConversations = useCallback(async () => {
+    if (recentAbortControllerRef.current) {
+      recentAbortControllerRef.current.abort();
+    }
+    const controller = new AbortController();
+    recentAbortControllerRef.current = controller;
+    setIsLoadingRecent(true);
+
+    try {
+      const data = await conversationApi.search("", 25, {
+        includeArchived: true,
+        recent: true,
+        signal: controller.signal,
+      });
+      if (!controller.signal.aborted) {
+        setRecentResults(data);
+      }
+    } catch (err) {
+      if (
+        controller.signal.aborted ||
+        (err instanceof DOMException && err.name === "AbortError") ||
+        (err as { name?: string })?.name === "AbortError"
+      ) {
+        return;
+      }
+      console.error("Failed to fetch recent conversations:", err);
+    } finally {
+      if (!controller.signal.aborted) {
+        setIsLoadingRecent(false);
+      }
+    }
   }, []);
 
   const executeSearch = useCallback(
@@ -168,24 +222,36 @@ export const ChatSearchModal: React.FC<ChatSearchModalProps> = ({
     [cancelPendingSearch]
   );
 
-  // Focus input when opening and clean up pending requests when closing
+  // Focus input, seed fallback recents, fetch fresh DB recent chats, and clean up on close
   useEffect(() => {
     if (isOpen) {
       cancelPendingSearch();
       setQuery("");
       setResults([]);
+      setRecentResults(mapFallbackRecents(recentConversations));
       setError(null);
       setIsLoading(false);
       setSelectedIndex(0);
       setHasSearched(false);
+      void fetchRecentConversations();
       const focusTimer = setTimeout(() => {
         inputRef.current?.focus();
       }, 50);
-      return () => clearTimeout(focusTimer);
+      return () => {
+        clearTimeout(focusTimer);
+        if (recentAbortControllerRef.current) {
+          recentAbortControllerRef.current.abort();
+          recentAbortControllerRef.current = null;
+        }
+      };
     }
     cancelPendingSearch();
+    if (recentAbortControllerRef.current) {
+      recentAbortControllerRef.current.abort();
+      recentAbortControllerRef.current = null;
+    }
     return undefined;
-  }, [isOpen, cancelPendingSearch]);
+  }, [isOpen, cancelPendingSearch, fetchRecentConversations, mapFallbackRecents]);
 
   // Debounced search (300ms) with cancellation & race-condition protection
   useEffect(() => {
@@ -226,6 +292,9 @@ export const ChatSearchModal: React.FC<ChatSearchModalProps> = ({
     };
   }, [query, isOpen, cancelPendingSearch, executeSearch]);
 
+  const isEmptyQuery = query.trim().length === 0;
+  const activeItems = isEmptyQuery ? recentResults : results;
+
   // Handle keyboard navigation
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.nativeEvent.isComposing) return;
@@ -235,17 +304,17 @@ export const ChatSearchModal: React.FC<ChatSearchModalProps> = ({
     } else if (e.key === "ArrowDown") {
       e.preventDefault();
       setSelectedIndex((prev) =>
-        results.length > 0 ? (prev + 1) % results.length : 0
+        activeItems.length > 0 ? (prev + 1) % activeItems.length : 0
       );
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
       setSelectedIndex((prev) =>
-        results.length > 0 ? (prev - 1 + results.length) % results.length : 0
+        activeItems.length > 0 ? (prev - 1 + activeItems.length) % activeItems.length : 0
       );
     } else if (e.key === "Enter") {
-      if (results.length > 0 && results[selectedIndex]) {
+      if (activeItems.length > 0 && activeItems[selectedIndex]) {
         e.preventDefault();
-        handleSelect(results[selectedIndex].id);
+        handleSelect(activeItems[selectedIndex].id);
       }
     }
   };
@@ -271,6 +340,65 @@ export const ChatSearchModal: React.FC<ChatSearchModalProps> = ({
   );
 
   if (!isOpen) return null;
+
+  const renderResultItem = (item: ConversationSearchResult, idx: number) => {
+    const isSelected = idx === selectedIndex;
+    return (
+      <div
+        key={item.id}
+        data-index={idx}
+        role="option"
+        aria-selected={isSelected}
+        onClick={() => handleSelect(item.id)}
+        onMouseEnter={() => setSelectedIndex(idx)}
+        className={`w-full p-3 rounded-xl text-left transition-colors cursor-pointer group flex flex-col gap-1.5 ${
+          isSelected
+            ? "bg-white/10 border border-white/15"
+            : "hover:bg-white/5 border border-transparent"
+        }`}
+        tabIndex={0}
+      >
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <ChatIcon
+              className={`w-4 h-4 flex-shrink-0 ${
+                isSelected ? "text-white" : "text-neutral-400"
+              }`}
+            />
+            <span className="text-sm font-medium text-white truncate">
+              <HighlightMatches text={item.title} query={query} />
+            </span>
+          </div>
+
+          <div className="flex items-center gap-2 flex-shrink-0 text-[11px] text-neutral-400 font-mono">
+            {item.is_archived && (
+              <span className="px-1.5 py-0.5 rounded text-[10px] uppercase font-sans font-medium bg-white/10 text-neutral-300 border border-white/10">
+                Archived
+              </span>
+            )}
+            {item.role && (
+              <span
+                className={`px-1.5 py-0.5 rounded text-[10px] uppercase font-sans font-medium ${
+                  item.role === "user"
+                    ? "bg-blue-500/15 text-blue-300 border border-blue-500/20"
+                    : "bg-emerald-500/15 text-emerald-300 border border-emerald-500/20"
+                }`}
+              >
+                {item.role === "user" ? "You" : "Nexarion"}
+              </span>
+            )}
+            <span>{formatRelativeTime(item.updated_at || item.created_at)}</span>
+          </div>
+        </div>
+
+        {item.snippet && item.snippet !== item.title && (
+          <div className="text-xs text-neutral-400 line-clamp-2 pl-6 font-mono leading-relaxed group-hover:text-neutral-300">
+            <HighlightMatches text={item.snippet} query={query} />
+          </div>
+        )}
+      </div>
+    );
+  };
 
   return (
     <div
@@ -298,7 +426,7 @@ export const ChatSearchModal: React.FC<ChatSearchModalProps> = ({
             aria-label="Search conversations"
           />
 
-          {isLoading ? (
+          {isLoading || (isEmptyQuery && isLoadingRecent && recentResults.length === 0) ? (
             <div className="w-5 h-5 flex items-center justify-center">
               <svg
                 className="animate-spin h-4 w-4 text-neutral-400"
@@ -340,32 +468,48 @@ export const ChatSearchModal: React.FC<ChatSearchModalProps> = ({
           )}
         </div>
 
-        {/* Results / Empty / Loading / Error States */}
+        {/* Results / Previous Conversations / Empty / Loading / Error States */}
         <div
           ref={listRef}
           role="listbox"
           aria-label="Conversation search results"
           className="flex-1 overflow-y-auto overscroll-contain p-2 sm:p-2.5 divide-y divide-white/5 space-y-1"
         >
-          {query.trim().length === 0 ? (
-            <div className="py-12 px-4 text-center">
-              <div className="w-10 h-10 rounded-full bg-white/5 border border-white/10 flex items-center justify-center mx-auto mb-3 text-neutral-400">
-                <SearchIcon className="w-5 h-5" />
+          {isEmptyQuery ? (
+            isLoadingRecent && recentResults.length === 0 ? (
+              <div className="py-12 px-4 text-center">
+                <div className="w-6 h-6 mx-auto mb-3 border-2 border-white/15 border-t-white/70 rounded-full animate-spin" />
+                <p className="text-xs text-neutral-400">
+                  Loading previous conversations...
+                </p>
               </div>
-              <h3 className="text-sm font-medium text-white mb-1">
-                Search your conversations
-              </h3>
-              <p className="text-xs text-neutral-400 max-w-sm mx-auto leading-relaxed">
-                Find past discussions, code reviews, prompts, and AI responses by typing keywords.
-              </p>
-              <div className="mt-4 flex items-center justify-center gap-3 text-[11px] text-neutral-500 font-mono">
-                <span>↑↓ Navigate</span>
-                <span>•</span>
-                <span>Enter to select</span>
-                <span>•</span>
-                <span>Esc to close</span>
+            ) : recentResults.length > 0 ? (
+              <div className="space-y-1">
+                <div className="px-3 pt-1 pb-1.5 text-[11px] font-mono uppercase tracking-wider text-neutral-500">
+                  Previous conversations
+                </div>
+                {recentResults.map(renderResultItem)}
               </div>
-            </div>
+            ) : (
+              <div className="py-12 px-4 text-center">
+                <div className="w-10 h-10 rounded-full bg-white/5 border border-white/10 flex items-center justify-center mx-auto mb-3 text-neutral-400">
+                  <SearchIcon className="w-5 h-5" />
+                </div>
+                <h3 className="text-sm font-medium text-white mb-1">
+                  Search your conversations
+                </h3>
+                <p className="text-xs text-neutral-400 max-w-sm mx-auto leading-relaxed">
+                  Find past discussions, code reviews, prompts, and AI responses by typing keywords.
+                </p>
+                <div className="mt-4 flex items-center justify-center gap-3 text-[11px] text-neutral-500 font-mono">
+                  <span>↑↓ Navigate</span>
+                  <span>•</span>
+                  <span>Enter to select</span>
+                  <span>•</span>
+                  <span>Esc to close</span>
+                </div>
+              </div>
+            )
           ) : error ? (
             <div className="py-10 px-4 text-center" role="alert">
               <div className="w-10 h-10 rounded-full bg-red-500/10 border border-red-500/20 flex items-center justify-center mx-auto mb-3 text-red-400">
@@ -405,72 +549,17 @@ export const ChatSearchModal: React.FC<ChatSearchModalProps> = ({
               </p>
             </div>
           ) : (
-            results.map((item, idx) => {
-              const isSelected = idx === selectedIndex;
-              return (
-                <div
-                  key={item.id}
-                  data-index={idx}
-                  role="option"
-                  aria-selected={isSelected}
-                  onClick={() => handleSelect(item.id)}
-                  onMouseEnter={() => setSelectedIndex(idx)}
-                  className={`w-full p-3 rounded-xl text-left transition-colors cursor-pointer group flex flex-col gap-1.5 ${
-                    isSelected
-                      ? "bg-white/10 border border-white/15"
-                      : "hover:bg-white/5 border border-transparent"
-                  }`}
-                  tabIndex={0}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <ChatIcon
-                        className={`w-4 h-4 flex-shrink-0 ${
-                          isSelected ? "text-white" : "text-neutral-400"
-                        }`}
-                      />
-                      <span className="text-sm font-medium text-white truncate">
-                        <HighlightMatches text={item.title} query={query} />
-                      </span>
-                    </div>
-
-                    <div className="flex items-center gap-2 flex-shrink-0 text-[11px] text-neutral-400 font-mono">
-                      {item.is_archived && (
-                        <span className="px-1.5 py-0.5 rounded text-[10px] uppercase font-sans font-medium bg-white/10 text-neutral-300 border border-white/10">
-                          Archived
-                        </span>
-                      )}
-                      {item.role && (
-                        <span
-                          className={`px-1.5 py-0.5 rounded text-[10px] uppercase font-sans font-medium ${
-                            item.role === "user"
-                              ? "bg-blue-500/15 text-blue-300 border border-blue-500/20"
-                              : "bg-emerald-500/15 text-emerald-300 border border-emerald-500/20"
-                          }`}
-                        >
-                          {item.role === "user" ? "You" : "Nexarion"}
-                        </span>
-                      )}
-                      <span>{formatRelativeTime(item.updated_at || item.created_at)}</span>
-                    </div>
-                  </div>
-
-                  {item.snippet && item.snippet !== item.title && (
-                    <div className="text-xs text-neutral-400 line-clamp-2 pl-6 font-mono leading-relaxed group-hover:text-neutral-300">
-                      <HighlightMatches text={item.snippet} query={query} />
-                    </div>
-                  )}
-                </div>
-              );
-            })
+            results.map(renderResultItem)
           )}
         </div>
 
         {/* Footer shortcuts hint */}
-        {results.length > 0 && (
+        {activeItems.length > 0 && (
           <div className="px-4 py-2 bg-white/[0.02] border-t border-white/10 flex items-center justify-between text-[11px] text-neutral-500 font-mono">
             <span>
-              {results.length} conversation{results.length === 1 ? "" : "s"} found
+              {isEmptyQuery
+                ? `${activeItems.length} previous conversation${activeItems.length === 1 ? "" : "s"}`
+                : `${activeItems.length} conversation${activeItems.length === 1 ? "" : "s"} found`}
             </span>
             <div className="hidden sm:flex items-center gap-3">
               <span>↑↓ Navigate</span>

@@ -31,9 +31,11 @@ test("ChatSearchModal source structure & requirements", () => {
   assert.ok(content.includes("includeArchived: true"), "Must search all user chats including archived");
   assert.ok(content.includes("Unable to search conversations"), "Must display an explicit error state on failure");
 
-  // Empty & no-results states
+  // Empty & no-results states + previous conversations list
+  assert.ok(content.includes("Previous conversations"), "Must display previous conversations when search modal opens with empty query");
+  assert.ok(content.includes("recent: true"), "Must fetch recent previous conversations from backend");
   assert.ok(content.includes("No conversations found."), "Must have empty state for no matches");
-  assert.ok(content.includes("Search your conversations"), "Must have prompt state when query is empty");
+  assert.ok(content.includes("Search your conversations"), "Must have prompt state when user has no conversation history");
 });
 
 test("Sidebar has Search chats button with Ctrl+K shortcut", () => {

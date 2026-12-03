@@ -914,17 +914,98 @@ def _score_text_match(text: str | None, clean_q_lower: str, token_lowers: list[s
 
 @router.get("/search", response_model=list[ConversationSearchResult])
 def search_conversations(
-    q: str,
     db: Annotated[Session, Depends(get_db)],
     user: Annotated[UserRecord, Depends(get_current_user)],
+    q: str = "",
     limit: int = 20,
     include_archived: bool = False,
+    recent: bool = False,
 ) -> list[ConversationSearchResult]:
+    safe_limit = max(1, min(limit, 50))
+    base_filters = [ConversationRecord.user_id == user.id]
+    if not include_archived:
+        base_filters.append(ConversationRecord.is_archived.is_(False))
+
     clean_q = " ".join(q.split())
     if not clean_q:
-        return []
+        if not recent:
+            return []
 
-    safe_limit = max(1, min(limit, 50))
+        recent_convs = (
+            db.execute(
+                select(ConversationRecord)
+                .filter(*base_filters)
+                .order_by(ConversationRecord.updated_at.desc(), ConversationRecord.created_at.desc())
+                .limit(safe_limit)
+            )
+            .scalars()
+            .all()
+        )
+        if not recent_convs:
+            return []
+
+        recent_ids = [c.id for c in recent_convs]
+        counts_map = dict(
+            db.execute(
+                select(MessageRecord.conversation_id, func.count(MessageRecord.id))
+                .filter(MessageRecord.conversation_id.in_(recent_ids))
+                .group_by(MessageRecord.conversation_id)
+            ).all()
+        )
+        latest_msg_subq = (
+            select(
+                MessageRecord.conversation_id.label("conv_id"),
+                func.max(MessageRecord.created_at).label("max_created"),
+            )
+            .filter(MessageRecord.conversation_id.in_(recent_ids))
+            .group_by(MessageRecord.conversation_id)
+            .subquery()
+        )
+        latest_msgs = (
+            db.execute(
+                select(MessageRecord).join(
+                    latest_msg_subq,
+                    and_(
+                        MessageRecord.conversation_id == latest_msg_subq.c.conv_id,
+                        MessageRecord.created_at == latest_msg_subq.c.max_created,
+                    ),
+                )
+            )
+            .scalars()
+            .all()
+        )
+        latest_msg_map: dict[str, MessageRecord] = {}
+        for m in latest_msgs:
+            latest_msg_map.setdefault(m.conversation_id, m)
+
+        recent_results: list[ConversationSearchResult] = []
+        for conv in recent_convs:
+            latest_msg = latest_msg_map.get(conv.id)
+            if latest_msg and latest_msg.content.strip():
+                clean_preview = " ".join(latest_msg.content.split())
+                snippet = clean_preview[:140] + ("..." if len(clean_preview) > 140 else "")
+                match_type = "message"
+                role = latest_msg.role
+            else:
+                snippet = conv.title
+                match_type = "title"
+                role = None
+
+            recent_results.append(
+                ConversationSearchResult(
+                    id=conv.id,
+                    title=conv.title,
+                    match_type=match_type,
+                    snippet=snippet,
+                    role=role,
+                    created_at=conv.created_at,
+                    updated_at=conv.updated_at,
+                    message_count=counts_map.get(conv.id, 0),
+                    is_archived=bool(conv.is_archived),
+                )
+            )
+        return recent_results
+
     candidate_cap = max(safe_limit * 5, 100)
     tokens = list(dict.fromkeys(clean_q.split()))[:6]
     clean_q_lower = clean_q.lower()
@@ -932,10 +1013,6 @@ def search_conversations(
 
     phrase_pattern = f"%{_escape_like_pattern(clean_q)}%"
     token_patterns = [f"%{_escape_like_pattern(tok)}%" for tok in tokens]
-
-    base_filters = [ConversationRecord.user_id == user.id]
-    if not include_archived:
-        base_filters.append(ConversationRecord.is_archived.is_(False))
 
     title_or_summary_any = or_(
         *[

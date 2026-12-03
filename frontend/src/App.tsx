@@ -2725,6 +2725,7 @@ export const App: React.FC = () => {
       <ChatSearchModal
         isOpen={isSearchOpen}
         onClose={() => setIsSearchOpen(false)}
+        recentConversations={conversations}
         onSelectConversation={(id) => {
           handleSelectConversation(id);
           setIsSearchOpen(false);

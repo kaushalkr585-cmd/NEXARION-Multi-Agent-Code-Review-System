@@ -472,15 +472,18 @@ export const conversationApi = {
   async search(
     query: string,
     limit: number = 25,
-    options?: { includeArchived?: boolean; signal?: AbortSignal }
+    options?: { includeArchived?: boolean; signal?: AbortSignal; recent?: boolean }
   ): Promise<ConversationSearchResult[]> {
     const trimmed = query.trim().replace(/\s+/g, " ");
-    if (!trimmed) return [];
+    if (!trimmed && !options?.recent) return [];
     const params = new URLSearchParams({
       q: trimmed,
       limit: String(limit),
       include_archived: String(options?.includeArchived ?? true),
     });
+    if (options?.recent) {
+      params.set("recent", "true");
+    }
     return request<ConversationSearchResult[]>(
       `/api/conversations/search?${params.toString()}`,
       { signal: options?.signal }

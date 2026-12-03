@@ -60,6 +60,59 @@ def test_conversation_search_empty_query(client: TestClient, test_user: UserReco
     assert response.json() == []
 
 
+def test_conversation_search_recent_previous_conversations(
+    client: TestClient, test_user: UserRecord, other_user: UserRecord
+):
+    db = next(get_db())
+    token = create_access_token({"sub": test_user.id, "email": test_user.email})
+    now = datetime.now(UTC)
+
+    c_newer = ConversationRecord(
+        id=str(uuid.uuid4()),
+        user_id=test_user.id,
+        title="Newest Chat",
+        updated_at=now,
+    )
+    c_archived = ConversationRecord(
+        id=str(uuid.uuid4()),
+        user_id=test_user.id,
+        title="Archived Old Chat",
+        is_archived=True,
+        updated_at=now - timedelta(days=3),
+    )
+    c_other = ConversationRecord(
+        id=str(uuid.uuid4()),
+        user_id=other_user.id,
+        title="Other User Recent Chat",
+        updated_at=now,
+    )
+    db.add_all([c_newer, c_archived, c_other])
+    db.commit()
+
+    m1 = MessageRecord(
+        id=str(uuid.uuid4()),
+        conversation_id=c_newer.id,
+        role="assistant",
+        content="Latest AI answer preview for newest chat.",
+        created_at=now,
+    )
+    db.add(m1)
+    db.commit()
+
+    res = client.get(
+        "/api/conversations/search?q=&recent=true&include_archived=true",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert res.status_code == 200
+    data = res.json()
+    ids = [item["id"] for item in data]
+    assert ids[:2] == [c_newer.id, c_archived.id]
+    assert c_other.id not in ids
+    assert data[0]["snippet"] == "Latest AI answer preview for newest chat."
+    assert data[0]["role"] == "assistant"
+    assert data[1]["is_archived"] is True
+
+
 def test_conversation_search_title_and_message_matches(
     client: TestClient, test_user: UserRecord, other_user: UserRecord
 ):
