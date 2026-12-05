@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import concurrent.futures
+import contextvars
 import logging
 import re
 import tempfile
@@ -70,85 +71,16 @@ def detect_tech_stack(
     tree_entries: list[dict[str, Any]],
     manifests: dict[str, str],
 ) -> list[str]:
-    """Detect real repository stack strictly from tree extensions and manifest contents."""
-    detected: list[str] = []
-    seen: set[str] = set()
+    """Detect real repository stack strictly from tree extensions and nested/root manifests."""
+    from code_review.github.discovery import detect_technologies
 
-    def add_tech(name: str) -> None:
-        if name not in seen:
-            seen.add(name)
-            detected.append(name)
-
-    paths = [e.get("path", "") for e in tree_entries if e.get("type") == "blob"]
-    exts = {Path(p).suffix.lower() for p in paths}
-    lower_paths = {p.lower() for p in paths}
-
-    if ".py" in exts or "pyproject.toml" in lower_paths or "requirements.txt" in lower_paths:
-        add_tech("Python")
-    if ".ts" in exts or ".tsx" in exts:
-        add_tech("TypeScript")
-    if ".js" in exts or ".jsx" in exts:
-        add_tech("JavaScript")
-    if ".go" in exts or "go.mod" in lower_paths:
-        add_tech("Go")
-    if ".rs" in exts or "cargo.toml" in lower_paths:
-        add_tech("Rust")
-    if ".java" in exts or "pom.xml" in lower_paths or "build.gradle" in lower_paths:
-        add_tech("Java")
-    if (
-        "dockerfile" in lower_paths
-        or "docker-compose.yml" in lower_paths
-        or "compose.yaml" in lower_paths
-    ):
-        add_tech("Docker")
-
-    py_manifest = (
-        manifests.get("pyproject.toml", "") + "\n" + manifests.get("requirements.txt", "")
-    ).lower()
-    if "fastapi" in py_manifest:
-        add_tech("FastAPI")
-    if "flask" in py_manifest:
-        add_tech("Flask")
-    if "django" in py_manifest:
-        add_tech("Django")
-    if "sqlalchemy" in py_manifest:
-        add_tech("SQLAlchemy")
-    if "psycopg" in py_manifest or "postgresql" in py_manifest:
-        add_tech("PostgreSQL")
-    if "pymongo" in py_manifest or "motor" in py_manifest:
-        add_tech("MongoDB")
-    if "redis" in py_manifest:
-        add_tech("Redis")
-
-    pkg_text = "\n".join(
-        val for path, val in manifests.items() if path.lower().endswith("package.json")
-    ).lower()
-    if '"react"' in pkg_text:
-        add_tech("React")
-    if '"next"' in pkg_text:
-        add_tech("Next.js")
-    if '"express"' in pkg_text:
-        add_tech("Express")
-    if '"vite"' in pkg_text:
-        add_tech("Vite")
-    if '"tailwindcss"' in pkg_text:
-        add_tech("Tailwind CSS")
-    if '"mongoose"' in pkg_text or '"mongodb"' in pkg_text:
-        add_tech("MongoDB")
-    if pkg_text.strip() and "Node.js" not in seen:
-        add_tech("Node.js")
-
-    compose_text = (
-        manifests.get("docker-compose.yml", "") + "\n" + manifests.get("compose.yaml", "")
-    ).lower()
-    if "postgres" in compose_text:
-        add_tech("PostgreSQL")
-    if "redis" in compose_text:
-        add_tech("Redis")
-    if "mongo" in compose_text:
-        add_tech("MongoDB")
-
-    return detected
+    paths = [e.get("path", "") for e in tree_entries if e.get("type", "blob") == "blob" and e.get("path")]
+    result = detect_technologies(paths, manifests)
+    flat = list(result.get("flat", []))
+    if any(p.lower().endswith("package.json") and not p.lower().startswith((".agents/", ".agent/")) for p in manifests):
+        if "Node.js" not in flat:
+            flat.append("Node.js")
+    return flat
 
 
 _WEB_SECURITY_RULES: list[tuple[str, Severity, re.Pattern[str], str, str]] = [
@@ -256,21 +188,36 @@ def scan_web_and_node_security(files_map: dict[str, str]) -> list[Finding]:
         lines = content.splitlines()
 
         if suffix in web_exts:
+            from code_review.github.security_analyzer import classify_dom_sink_usage
+
             for line_no, line in enumerate(lines, start=1):
                 stripped = line.strip()
                 if not stripped or stripped.startswith(("//", "/*", "*")):
                     continue
                 for rule_id, severity, pattern, message, suggestion in _WEB_SECURITY_RULES:
                     if pattern.search(line):
+                        adj_severity = severity
+                        adj_message = message
+                        adj_suggestion = suggestion
+                        if rule_id in {"SEC-JS001", "SEC-JS002"}:
+                            win_start = max(0, line_no - 4)
+                            win_end = min(len(lines), line_no + 3)
+                            context_window = "\n".join(lines[win_start:win_end])
+                            dom_cls = classify_dom_sink_usage(line, context_window)
+                            if dom_cls is None:
+                                continue
+                            adj_severity = dom_cls["severity"]
+                            adj_message = f"[{dom_cls['classification']}] {dom_cls['message']}"
+                            adj_suggestion = dom_cls["suggestion"]
                         findings.append(
                             Finding(
                                 file=rel_path,
                                 line=line_no,
-                                severity=severity,
+                                severity=adj_severity,
                                 category=Category.SECURITY,
                                 agent=AgentType.BANDIT,
-                                message=message,
-                                suggestion=suggestion,
+                                message=adj_message,
+                                suggestion=adj_suggestion,
                                 rule_id=rule_id,
                             )
                         )
@@ -405,67 +352,67 @@ class RepositoryExplorer:
             commits = []
         head_sha = commits[0]["sha"] if commits else None
 
-        tree = self.service.get_repository_tree(owner, repo, ref=branch, max_entries=350)
+        from code_review.github.discovery import detect_technologies, summarize_repository_discovery
+
+        tree = self.service.get_repository_tree(owner, repo, ref=branch, max_entries=5000)
         entries = tree.get("entries", [])
-        blob_paths = [e["path"] for e in entries if e.get("type") == "blob"]
+        discovery = summarize_repository_discovery(entries)
+        blob_paths = discovery["all_blob_paths"]
+        target_manifests = discovery["manifest_paths"]
 
-        # Identify manifests in root and common subpackages (monorepos / client+server)
-        manifest_basenames = {
-            "readme.md",
-            "pyproject.toml",
-            "requirements.txt",
-            "package.json",
-            "dockerfile",
-            "docker-compose.yml",
-            "compose.yaml",
-            "go.mod",
-            "cargo.toml",
-            "pom.xml",
-            "build.gradle",
-        }
-        target_manifests = [p for p in MANIFEST_FILENAMES if p in blob_paths]
-        for p in blob_paths:
-            if p in target_manifests:
-                continue
-            if p.count("/") <= 1 and Path(p).name.lower() in manifest_basenames:
-                target_manifests.append(p)
-        if not any(p.lower() == "readme.md" for p in target_manifests):
-            for p in blob_paths:
-                if "/" not in p and p.lower().startswith("readme"):
-                    target_manifests.append(p)
-                    break
-
+        # Retrieve up to 24 prioritized manifests (primary application layers before .agents/).
         manifests: dict[str, str] = {}
-        if target_manifests:
-            with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+        fetch_targets = [
+            p for p in target_manifests if not p.lower().startswith((".agents/", ".agent/", ".claude/", ".cursor/"))
+        ][:24]
+        if not fetch_targets:
+            fetch_targets = target_manifests[:12]
+
+        if fetch_targets:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
                 future_map = {
                     pool.submit(
-                        self.service.fetch_file, owner, repo, path, branch, max_bytes=25_000
+                        contextvars.copy_context().run,
+                        self.service.fetch_file,
+                        owner,
+                        repo,
+                        path,
+                        branch,
+                        max_bytes=30_000,
                     ): path
-                    for path in target_manifests[:8]
+                    for path in fetch_targets
                 }
                 for fut in concurrent.futures.as_completed(future_map):
                     path = future_map[fut]
                     try:
                         file_res = fut.result()
                         if not file_res.get("blocked") and file_res.get("content"):
-                            manifests[path] = file_res["content"][:12_000]
+                            manifests[path] = file_res["content"][:15_000]
                     except Exception as exc:
                         logger.debug("Skipping manifest %s: %s", path, exc)
 
-        stack = detect_tech_stack(entries, manifests)
+        tech_info = detect_technologies(blob_paths, manifests)
+        stack = list(tech_info.get("flat", []))
+        if any(p.lower().endswith("package.json") and not p.lower().startswith((".agents/", ".agent/")) for p in manifests):
+            if "Node.js" not in stack:
+                stack.append("Node.js")
 
         # Top-level directories and entry-point candidates
-        top_dirs = sorted({p.split("/")[0] for p in blob_paths if "/" in p})
-        root_files = sorted([p for p in blob_paths if "/" not in p])
+        top_dirs = list(discovery["top_level_directories"].keys())
+        root_files = discovery["root_files"]
         entry_candidates = [
             p
             for p in blob_paths
-            if Path(p).name
+            if not p.lower().startswith((".agents/", ".agent/", ".claude/", ".cursor/"))
+            and Path(p).name
             in (
                 "app.py",
                 "main.py",
                 "server.py",
+                "__init__.py",
+                "wsgi.py",
+                "asgi.py",
+                "manage.py",
                 "server.ts",
                 "server.js",
                 "app.ts",
@@ -479,7 +426,7 @@ class RepositoryExplorer:
                 "main.go",
                 "main.rs",
             )
-        ][:15]
+        ][:25]
 
         return {
             "repository": details.get("full_name") or f"{owner}/{repo}",
@@ -490,13 +437,24 @@ class RepositoryExplorer:
             "head_sha": head_sha,
             "empty": tree.get("empty", False),
             "tech_stack": stack,
-            "top_directories": top_dirs[:30],
-            "root_files": root_files[:40],
+            "tech_stack_detailed": tech_info.get("by_category", {}),
+            "languages": discovery["languages"],
+            "layer_counts": discovery["layer_counts"],
+            "detected_layers": discovery["detected_layers"],
+            "files_by_layer": discovery["files_by_layer"],
+            "application_roots": discovery["application_roots"],
+            "manifest_paths": target_manifests,
+            "top_directories": top_dirs[:40],
+            "top_directory_counts": discovery["top_level_directories"],
+            "root_files": root_files[:60],
             "entry_points": entry_candidates,
             "total_indexed_files": len(blob_paths),
+            "total_unfiltered": tree.get("total_unfiltered", len(blob_paths)),
             "tree_truncated": tree.get("truncated", False),
+            "fallback_used": tree.get("fallback_used", False),
+            "excluded_summary": tree.get("excluded_summary", {}),
             "recent_commits": commits[:5],
-            "manifests": {k: v[:4000] for k, v in manifests.items()},
+            "manifests": {k: v[:5000] for k, v in manifests.items()},
         }
 
     def fetch_files_concurrently(
@@ -506,7 +464,7 @@ class RepositoryExplorer:
         paths: list[str],
         *,
         ref: str | None = None,
-        max_files: int = 8,
+        max_files: int = 30,
         max_bytes_per_file: int = 40_000,
     ) -> dict[str, dict[str, Any]]:
         self._check_guard("fetch_file", owner, repo)
@@ -518,6 +476,7 @@ class RepositoryExplorer:
         with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
             future_map = {
                 pool.submit(
+                    contextvars.copy_context().run,
                     self.service.fetch_file,
                     owner,
                     repo,
@@ -543,20 +502,33 @@ class RepositoryExplorer:
         *,
         ref: str | None = None,
         agent_ids: list[str] | None = None,
+        max_files: int = 40,
+        prefetched_sources: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         """
         Fetch target source files safely into an isolated temporary workspace and run
         existing ReviewOrchestrator static/semantic agents against them.
         """
         self._check_guard("fetch_file", owner, repo)
-        fetched = self.fetch_files_concurrently(
-            owner, repo, paths, ref=ref, max_files=12, max_bytes_per_file=80_000
-        )
-        source_map = {
-            p: info["content"]
-            for p, info in fetched.items()
-            if info.get("content") and not info.get("blocked")
-        }
+        source_map: dict[str, str] = {}
+        missing_paths: list[str] = []
+        if prefetched_sources:
+            for p in paths:
+                norm = p.replace("\\", "/").strip("/")
+                if norm in prefetched_sources and prefetched_sources[norm]:
+                    source_map[norm] = prefetched_sources[norm]
+                else:
+                    missing_paths.append(norm)
+        else:
+            missing_paths = list(paths)
+
+        if missing_paths:
+            fetched = self.fetch_files_concurrently(
+                owner, repo, missing_paths, ref=ref, max_files=max_files, max_bytes_per_file=80_000
+            )
+            for p, info in fetched.items():
+                if info.get("content") and not info.get("blocked"):
+                    source_map[p] = info["content"]
         if not source_map:
             return {
                 "repository": f"{owner}/{repo}",
@@ -611,9 +583,15 @@ class RepositoryExplorer:
             )
             review_res = orchestrator.review_files(diff_files)
 
+            from code_review.github.security_analyzer import scan_python_and_infra_security
+
             combined_findings = list(review_res.findings)
+            classification_by_key: dict[tuple[str, int, str | None], str] = {}
             if requested & {"security", "bandit"}:
                 combined_findings.extend(scan_web_and_node_security(safe_sources))
+            for extra_f, extra_cls in scan_python_and_infra_security(safe_sources):
+                combined_findings.append(extra_f)
+                classification_by_key[(extra_f.file, extra_f.line, extra_f.rule_id or extra_f.message)] = extra_cls
 
             # Deduplicate combined findings by (file, line, rule_id)
             dedup_map: dict[tuple[str, int, str | None], Finding] = {}
@@ -626,16 +604,18 @@ class RepositoryExplorer:
             file_lines_cache = {p: txt.splitlines() for p, txt in safe_sources.items()}
             target_ref = ref or "HEAD"
             findings_out: list[dict[str, Any]] = []
-            for f in final_findings[:50]:
+            for f in final_findings[:80]:
                 src_lines = file_lines_cache.get(f.file, [])
                 evidence = (
                     src_lines[f.line - 1].strip()[:240] if 1 <= f.line <= len(src_lines) else ""
                 )
+                key = (f.file, f.line, f.rule_id or f.message)
                 findings_out.append(
                     {
                         "agent": f.agent.value,
                         "severity": f.severity.value.upper(),
                         "category": f.category.value.upper(),
+                        "classification": classification_by_key.get(key, ""),
                         "file": f.file,
                         "line": f.line,
                         "rule_id": f.rule_id,
@@ -664,5 +644,5 @@ class RepositoryExplorer:
                 "has_critical": has_crit,
                 "review_time_ms": review_res.review_time_ms,
                 "findings": findings_out,
-                "truncated": len(final_findings) > 50,
+                "truncated": len(final_findings) > 80,
             }

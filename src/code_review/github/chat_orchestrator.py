@@ -102,11 +102,11 @@ GENERIC_REPO_TERMS = {
 }
 
 INSPECTION_PATTERNS = re.compile(
-    r"\b(inspect|analyze|audit|review|overview|architecture|explore|examine|deep dive)\b",
+    r"\b(inspect|analyze|analyse|audit|review|overview|architecture|explore|examine|deep dive|explain|summarize|describe)\b",
     re.IGNORECASE,
 )
 REPO_NOUNS = re.compile(
-    r"\b(repo|repository|project|codebase|application)\b",
+    r"\b(repo|repository|project|codebase|application|architecture|backend|frontend)\b",
     re.IGNORECASE,
 )
 
@@ -695,11 +695,15 @@ class GitHubChatOrchestrator:
         # Evaluate authoritative mode + intent + authorization guard
         guard = self.guard_decision
         if guard is None:
+            from code_review.github.mode_router import ToolExecutionRouter
+
+            known_repos = ToolExecutionRouter._collect_known_repo_names(self.db, self.user)
             classified_intent = IntentClassifier.classify(
                 prompt,
                 mode=self.chat_mode,
                 explicit_repo=explicit_repo,
                 has_locked_repo=bool(locked_ctx),
+                known_repo_names=known_repos,
             )
             guard = GitHubToolGuard.authorize(
                 db=self.db,
@@ -855,7 +859,7 @@ class GitHubChatOrchestrator:
                 "detail": "Discovering repositories...",
             }
             try:
-                repos = gh_service.list_repositories(limit=50)
+                repos = gh_service.list_repositories(limit=100)
             except (GitHubAuthError, httpx.HTTPStatusError):
                 mark_connection_revoked_or_expired(self.db, self.user, "revoked")
                 yield {
@@ -1211,7 +1215,10 @@ class GitHubChatOrchestrator:
                 user_prompt=prompt,
                 active_repo_full=active_repo_full or "",
                 active_branch=active_branch or "main",
+                discovered_files=sorted(registry.discovered_files),
+                retrieved_files=sorted(registry.retrieved_files),
                 inspected_files=sorted(registry.inspected_files),
+                analysed_files=sorted(registry.analysed_files),
             )
         else:
             yield {
@@ -1230,6 +1237,9 @@ class GitHubChatOrchestrator:
         active_repo_full: str,
         active_branch: str,
         inspected_files: list[str],
+        discovered_files: list[str] | None = None,
+        retrieved_files: list[str] | None = None,
+        analysed_files: list[str] | None = None,
     ) -> Iterator[dict[str, Any]]:
         yield {
             "type": "status",
@@ -1238,13 +1248,16 @@ class GitHubChatOrchestrator:
         }
 
         evidence_block, packed_paths = _format_tool_evidence_for_synthesis(tool_messages)
-        all_inspected = sorted(set(inspected_files) | set(packed_paths))
+        retrieved_set = sorted(set(retrieved_files or []) | set(packed_paths))
+        inspected_set = sorted(set(inspected_files) | set(packed_paths))
+        analysed_set = sorted(set(analysed_files or []))
+        discovered_count = len(set(discovered_files or []) | set(inspected_set))
 
         is_security_req = any(
             kw in user_prompt.lower()
             for kw in ("security", "vulnerabilit", "audit", "xss", "injection", "secret", "auth")
         )
-        if is_security_req and not all_inspected and "Multi-Agent Security" not in evidence_block:
+        if is_security_req and not inspected_set and "Multi-Agent Security" not in evidence_block:
             yield {
                 "type": "token",
                 "chunk": (
@@ -1258,9 +1271,13 @@ class GitHubChatOrchestrator:
         synth_user_msg = (
             f"USER REQUEST: {user_prompt}\n"
             f"REPOSITORY: {active_repo_full or 'Unknown'} (branch `{active_branch}`)\n"
-            f"FILES ACTUALLY RETRIEVED & ANALYZED ({len(all_inspected)}): {', '.join(all_inspected[:30])}\n\n"
+            f"STAGE METRICS: DISCOVERED={discovered_count}, RETRIEVED={len(retrieved_set)}, "
+            f"INSPECTED={len(inspected_set)}, ANALYSED={len(analysed_set)}\n"
+            f"RETRIEVED & INSPECTED FILES ({len(inspected_set)}): {', '.join(inspected_set[:40])}\n"
+            f"STATICALLY ANALYSED FILES ({len(analysed_set)}): {', '.join(analysed_set[:40]) or 'None (tool inspection only)'}\n\n"
             f"VERIFIED TOOL RESULTS:\n{evidence_block}\n\n"
             "Write a clear, well-structured Markdown report answering the user's request strictly from the verified evidence above. "
+            "Never confuse DISCOVERED, RETRIEVED, INSPECTED, and ANALYSED counts. "
             "Include severity, exact file paths, line numbers, code evidence, and remediation recommendations where findings exist. "
             "Do NOT output any raw JSON tool-call objects or request additional tools."
         )
@@ -1281,8 +1298,9 @@ class GitHubChatOrchestrator:
             # Safe fallback if stream yielded only filtered/leaked tool blocks
             fallback_text = (
                 f"### Repository Analysis: `{active_repo_full}` (`{active_branch}`)\n\n"
-                f"Inspected **{len(all_inspected)}** file(s): "
-                + ", ".join(f"`{p}`" for p in all_inspected[:20])
+                f"Discovered **{discovered_count}** | Retrieved **{len(retrieved_set)}** | "
+                f"Inspected **{len(inspected_set)}** | Analysed **{len(analysed_set)}**: "
+                + ", ".join(f"`{p}`" for p in inspected_set[:20])
                 + ".\n\nPlease retry if you need a fuller breakdown."
             )
             yield {"type": "token", "chunk": fallback_text}
@@ -1296,125 +1314,129 @@ class GitHubChatOrchestrator:
         user_prompt: str,
         persist_repo_context: bool = True,
     ) -> Iterator[dict[str, Any]]:
+        import contextvars
+        import queue
+        import threading
+
+        from code_review.github.multi_agent_inspector import MultiAgentRepositoryInspector
+
         repo_full = f"{owner}/{repo}"
         explorer = RepositoryExplorer(gh_service)
+        inspector = MultiAgentRepositoryInspector(
+            explorer,
+            cache_scope=getattr(gh_service, "cache_scope", None),
+        )
 
-        # 1. Structure & Overview
-        yield {
-            "type": "status",
-            "stage": "exploring",
-            "detail": f"Inspecting repository structure, commits, and manifests for {repo_full}...",
-        }
-        try:
-            overview = explorer.explore_overview(owner, repo, ref=branch)
-        except Exception as exc:
-            logger.warning("Failed overview exploration for %s: %s", repo_full, exc)
-            overview = {"repository": repo_full, "branch": branch}
+        event_q: queue.Queue[dict[str, Any]] = queue.Queue()
+        holder: dict[str, Any] = {}
 
-        head_sha = overview.get("head_sha")
+        def on_progress(stage: str, detail: str) -> None:
+            event_q.put({"type": "status", "stage": stage, "detail": detail})
+
+        def _worker() -> None:
+            try:
+                holder["result"] = inspector.inspect_repository(
+                    owner,
+                    repo,
+                    ref=branch,
+                    prompt=user_prompt,
+                    max_files=36,
+                    progress_cb=on_progress,
+                )
+            except Exception as exc:
+                holder["error"] = exc
+            finally:
+                event_q.put({"type": "_done"})
+
+        thread = threading.Thread(
+            target=contextvars.copy_context().run,
+            args=(_worker,),
+            daemon=True,
+        )
+        thread.start()
+
+        while True:
+            ev = event_q.get()
+            if ev.get("type") == "_done":
+                break
+            yield ev
+        thread.join(timeout=2.0)
+
+        if holder.get("error"):
+            err = holder["error"]
+            logger.warning("Full repository inspection failed for %s: %s", repo_full, err)
+            yield {
+                "type": "token",
+                "chunk": (
+                    f"Unable to complete full inspection of `{repo_full}` (`{branch}`): {err}. "
+                    "Verify GitHub access permissions and retry."
+                ),
+            }
+            return
+
+        result = holder["result"]
+        overview = result.get("overview") or {}
+        coverage = result.get("coverage") or {}
+        metrics = coverage.get("metrics") or {}
+        head_sha = result.get("head_sha")
+        active_branch = result.get("branch") or branch
         tech_stack = overview.get("tech_stack", [])
+        tech_stack_detailed = overview.get("tech_stack_detailed", {})
         manifests = overview.get("manifests", {})
         entry_points = overview.get("entry_points", [])
         top_dirs = overview.get("top_directories", [])
+        top_dir_counts = overview.get("top_directory_counts", {})
         root_files = overview.get("root_files", [])
-
-        tree_paths: list[str] = []
-        try:
-            tree = gh_service.get_repository_tree(owner, repo, ref=branch, recursive=True)
-            tree_paths = [
-                e["path"] for e in (tree.get("entries") or []) if e.get("type") == "blob"
-            ]
-        except Exception:
-            tree_paths = []
+        retrieved_sources: dict[str, str] = result.get("retrieved_sources") or {}
+        agent_reports = result.get("agent_reports") or {}
+        verified_findings = result.get("findings") or []
+        coverage_markdown = result.get("coverage_markdown") or ""
 
         if head_sha and persist_repo_context:
             self._save_repo_context(
                 full_name=repo_full,
-                default_branch=branch,
-                selected_branch=branch,
+                default_branch=active_branch,
+                selected_branch=active_branch,
                 commit_sha=head_sha,
             )
 
-        # Emit meta event immediately so UI shows authoritative repository and commit
         yield {
             "type": "meta",
             "repository": repo_full,
-            "branch": branch,
+            "branch": active_branch,
             "commit_sha": head_sha,
+            "coverage_status": coverage.get("status"),
+            "inspection_status": coverage.get("inspection_status"),
+            "metrics": {
+                "discovered": metrics.get("total_discovered", 0),
+                "retrieved": metrics.get("total_retrieved", 0),
+                "inspected": metrics.get("total_inspected", 0),
+                "analysed": metrics.get("total_analysed", 0),
+                "failed": metrics.get("total_failed", 0),
+            },
         }
 
-        # 2. Multi-Agent Analysis
-        stack_desc = ", ".join(tech_stack) if tech_stack else "General"
-        yield {
-            "type": "status",
-            "stage": "analyzing",
-            "detail": f"Detected stack ({stack_desc}). Running Security, AST, and Quality agents on codebase...",
-        }
-
-        candidate_paths: list[str] = []
-        for m in (
-            "package.json",
-            "requirements.txt",
-            "pyproject.toml",
-            "Dockerfile",
-            "docker-compose.yml",
-        ):
-            if (m in root_files or m in manifests) and m not in candidate_paths:
-                candidate_paths.append(m)
-        for m in manifests:
-            if m not in candidate_paths:
-                candidate_paths.append(m)
-        for ep in entry_points:
-            if ep not in candidate_paths:
-                candidate_paths.append(ep)
-
-        priority_terms = (
-            "auth",
-            "middleware",
-            "security",
-            "server",
-            "route",
-            "controller",
-            "config",
-            "db",
-            "contact",
+        # Pack stratified source & documentation excerpts within budget across ALL detected layers.
+        excerpt_parts: list[str] = []
+        used_chars = 0
+        budget_chars = 36_000
+        # Prioritize non-skill files first across README/backend/AI-ML/API/DB/frontend/infra/tests
+        ordered_sources = sorted(
+            retrieved_sources.keys(),
+            key=lambda p: (
+                1 if p.lower().startswith((".agents/", ".agent/")) else 0,
+                0 if "readme" in p.lower() else 1,
+                0 if any(tok in p.lower() for tok in ("backend/", "server/", "api/", "app/", "rag")) else 1,
+                p,
+            ),
         )
-        for tp in tree_paths:
-            if tp in candidate_paths:
+        for sp in ordered_sources:
+            snippet = retrieved_sources[sp][:2400]
+            block = f"#### `{sp}`\n```\n{snippet}\n```"
+            if used_chars + len(block) > budget_chars:
                 continue
-            if tp.endswith((".py", ".js", ".jsx", ".ts", ".tsx")) and any(
-                t in tp.lower() for t in priority_terms
-            ):
-                candidate_paths.append(tp)
-
-        if len(candidate_paths) < 8:
-            for tp in tree_paths or root_files:
-                if (
-                    tp.endswith((".py", ".js", ".jsx", ".ts", ".tsx", ".go", ".rs"))
-                    and tp not in candidate_paths
-                ):
-                    candidate_paths.append(tp)
-
-        agent_report: dict[str, Any] = {}
-        try:
-            agent_report = explorer.run_agents_on_files(
-                owner,
-                repo,
-                paths=candidate_paths[:12],
-                ref=branch,
-            )
-        except Exception as exc:
-            logger.warning("Agent scan exception during inspection of %s: %s", repo_full, exc)
-            agent_report = {"total_findings": 0, "findings": []}
-
-        # 3. Report Synthesis
-        yield {
-            "type": "status",
-            "stage": "finalizing",
-            "detail": "Synthesizing authoritative engineering report...",
-        }
-
-        findings_summary = agent_report.get("findings", [])[:20]
+            excerpt_parts.append(block)
+            used_chars += len(block)
 
         synthesis_prompt = (
             f"You are Nexarion, an elite AI Software Architect and Staff-Level Systems Engineer.\n"
@@ -1423,43 +1445,52 @@ class GitHubChatOrchestrator:
             f"VERIFIED REPOSITORY METADATA:\n"
             f"- Repository: {repo_full}\n"
             f"- HTML URL: {overview.get('html_url') or f'https://github.com/{repo_full}'}\n"
-            f"- Default/Active Branch: {branch}\n"
+            f"- Default/Active Branch: {active_branch}\n"
             f"- Head Commit SHA: {head_sha or 'N/A'}\n"
             f"- Visibility: {overview.get('visibility', 'public')}\n"
             f"- Description: {overview.get('description') or 'No description provided'}\n"
-            f"- Detected Tech Stack: {', '.join(tech_stack) if tech_stack else 'General'}\n"
-            f"- Top Directories: {', '.join(top_dirs[:20])}\n"
-            f"- Root Files: {', '.join(root_files[:25])}\n"
-            f"- Key Entry Points: {', '.join(entry_points[:10])}\n"
-            f"- Total Files Indexed: {overview.get('total_indexed_files', 0)}\n\n"
-            f"DEPENDENCY MANIFEST SNIPPETS:\n"
-            f"{json.dumps({k: v[:1200] for k, v in manifests.items()}, indent=2)}\n\n"
-            f"MULTI-AGENT CODE REVIEW FINDINGS ({agent_report.get('total_findings', 0)} total findings across {agent_report.get('files_analyzed', [])}):\n"
-            f"{json.dumps(findings_summary, indent=2)}\n\n"
+            f"- Coverage Status: {coverage.get('status', 'UNKNOWN')} ({coverage.get('inspection_status', '')})\n"
+            f"- Verification Metrics: DISCOVERED={metrics.get('total_discovered', 0)}, "
+            f"RETRIEVED={metrics.get('total_retrieved', 0)}, "
+            f"INSPECTED={metrics.get('total_inspected', 0)}, "
+            f"ANALYSED={metrics.get('total_analysed', 0)}, "
+            f"FAILED={metrics.get('total_failed', 0)}\n"
+            f"- Top-Level Directories (with file counts): {json.dumps(top_dir_counts)}\n"
+            f"- Root Files: {', '.join(root_files[:40])}\n"
+            f"- Detected Architectural Layers: {', '.join(overview.get('detected_layers', []))}\n"
+            f"- Application Roots: {json.dumps(agent_reports.get('architecture', {}).get('application_roots', []), indent=2)}\n"
+            f"- Key Entry Points: {', '.join(entry_points[:15])}\n"
+            f"- Categorized Technology Stack (with file evidence): {json.dumps(tech_stack_detailed or tech_stack, indent=2)}\n\n"
+            f"ARCHITECTURE & DOCUMENTATION DISCOVERY:\n"
+            f"{json.dumps(agent_reports, indent=2)}\n\n"
+            f"RETRIEVED SOURCE, CONFIG, INFRA & README EXCERPTS ({len(excerpt_parts)} files):\n"
+            + "\n\n".join(excerpt_parts)
+            + "\n\n"
+            f"EVIDENCE-VALIDATED MULTI-AGENT FINDINGS ({len(verified_findings)} verified findings):\n"
+            f"{json.dumps(verified_findings[:40], indent=2)}\n\n"
+            f"MANDATORY COVERAGE TABLE (include accurately in your report):\n"
+            f"{coverage_markdown}\n\n"
             f"MANDATORY REPORT STRUCTURE:\n"
-            f"You MUST format your entire response in clear, publication-grade GitHub Flavored Markdown using these exact 6 sections:\n\n"
+            f"Format your response in clear, publication-grade GitHub Flavored Markdown:\n\n"
             f"# Repository Inspection: {repo_full}\n\n"
             f"## A. Repository Overview\n"
-            f"Present repository name, active branch, latest commit SHA ({head_sha or 'N/A'}), visibility, high-level purpose, and repository health overview.\n\n"
+            f"Present repository name, active branch, commit SHA ({head_sha or 'N/A'}), root files, top-level directories, and overall purpose.\n\n"
             f"## B. Project Architecture\n"
-            f"Explain the structural layout, entry points, module separation (frontend, backend, shared services), and overall control flow.\n\n"
+            f"Cover ALL detected layers proportionally (Backend, AI/ML/RAG pipeline, API routes, Database/vector store, Frontend, Infrastructure/Deployment/CI, Tests, Documentation). Never claim a layer does not exist if files are listed above.\n\n"
             f"## C. Technology Stack\n"
-            f"Break down languages, core frameworks, runtime environments, libraries, and build/configuration tooling.\n\n"
+            f"Break down Frontend, Backend, AI & Data, Infrastructure, and Testing citing concrete manifest/source files.\n\n"
             f"## D. Key Findings & Code Review\n"
-            f"Synthesize the findings across 5 concrete areas:\n"
-            f"1. **Security & Authentication** (credentials, tokens, sanitize inputs, vulnerabilities)\n"
-            f"2. **Code Quality & Maintainability** (typing, modularity, patterns, dead code)\n"
-            f"3. **Performance & Resource Efficiency** (blocking I/O, queries, bundles)\n"
-            f"4. **Architecture & Modularity** (separation of concerns, coupling, structure)\n"
-            f"5. **Documentation & Dependencies** (package versions, setup guides, README coverage)\n"
-            f"For each finding, provide clear context and a clickable GitHub link (`https://github.com/{owner}/{repo}/blob/{branch}/path#Lline`).\n\n"
+            f"Distinguish clearly between Confirmed vulnerabilities, Potential vulnerabilities, Unsafe coding patterns, Informational observations, and Performance/Quality notes. Include exact file paths, line numbers, code evidence, and clickable GitHub links (`https://github.com/{owner}/{repo}/blob/{active_branch}/path#Lline`).\n\n"
             f"## E. Overall Assessment\n"
-            f"Provide a frank, professional engineering appraisal of production-readiness, architecture quality, and maintainability.\n\n"
+            f"Provide a candid engineering assessment of architecture quality, reliability, and production readiness.\n\n"
             f"## F. Recommended Next Steps\n"
-            f"Provide an actionable, prioritized roadmap (Immediate Fixes / Short-term Improvements / Long-term Architectural Goals).\n\n"
+            f"Provide a prioritized remediation roadmap (Immediate Fixes / Short-term Improvements / Long-term Architectural Goals).\n\n"
+            f"## G. Verification Coverage & Metrics\n"
+            f"Include the verified table above showing exact DISCOVERED, RETRIEVED, INSPECTED, and ANALYSED counts plus any failed or excluded paths and overall status (`{coverage.get('status')}`).\n\n"
             f"STRICT RULES:\n"
-            f"- NEVER output raw JSON tool calls, dictionaries, or tool metadata.\n"
-            f"- Ground every single claim in the verified facts and manifests above."
+            f"- NEVER output raw JSON tool calls or internal dictionaries.\n"
+            f"- NEVER claim files not listed in RETRIEVED/INSPECTED/ANALYSED were read.\n"
+            f"- NEVER downgrade or misrepresent a `PARTIAL` inspection as `COMPLETE`."
         )
 
         payload = [
@@ -1472,6 +1503,24 @@ class GitHubChatOrchestrator:
             self.llm_client, payload, enable_thinking=False
         )
         stream_state: dict[str, bool] = {}
+        full_output: list[str] = []
         for chunk in _filter_stream_tool_leakage(stream_iter, stream_state):
             if chunk:
+                full_output.append(chunk)
                 yield {"type": "token", "chunk": chunk}
+
+        combined_text = "".join(full_output)
+        if not stream_state.get("emitted"):
+            fallback_summary = (
+                f"# Repository Inspection: `{repo_full}` (`{active_branch}`)\n\n"
+                f"- **Head Commit:** `{head_sha or 'N/A'}`\n"
+                f"- **Top-Level Directories:** {', '.join(f'`{d}`' for d in top_dirs[:15])}\n"
+                f"- **Root Files:** {', '.join(f'`{f}`' for f in root_files[:15])}\n"
+                f"- **Tech Stack:** {', '.join(tech_stack) or 'General'}\n"
+                f"- **Verified Findings:** {len(verified_findings)}\n\n"
+                f"{coverage_markdown}"
+            )
+            yield {"type": "token", "chunk": fallback_summary}
+        elif coverage_markdown and "Inspection Coverage Verification" not in combined_text:
+            # Ensure mandatory coverage verification table is always present even if LLM omitted it.
+            yield {"type": "token", "chunk": f"\n\n---\n\n{coverage_markdown}"}

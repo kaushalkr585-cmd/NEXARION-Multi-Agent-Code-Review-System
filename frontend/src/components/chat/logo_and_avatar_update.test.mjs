@@ -34,7 +34,7 @@ test("Issue: Assistant avatars and generating response state display new logo", 
   assert.ok(workspaceContent.includes("<LogoIcon"), "AIConversationWorkspace must render LogoIcon in assistant avatar");
   assert.ok(
     workspaceContent.includes('className="flex md:hidden items-center gap-2 px-0.5 min-h-[24px] select-none"') &&
-      workspaceContent.includes('<LogoIcon className="w-5 h-5 sm:w-[22px] sm:h-[22px] mix-blend-screen" />'),
+      workspaceContent.includes('<LogoIcon className="w-5 h-5 sm:w-[22px] sm:h-[22px]" />'),
     "AIConversationWorkspace mobile response header must render LogoIcon cleanly without a square container box"
   );
   assert.ok(
@@ -48,7 +48,7 @@ test("Issue: Assistant avatars and generating response state display new logo", 
 
   assert.ok(indicatorContent.includes("<LogoIcon"), "AdaptiveStatusIndicator must render LogoIcon in status avatar");
   assert.ok(
-    indicatorContent.includes('className="w-5 h-5 md:hidden flex-shrink-0 mix-blend-screen"'),
+    indicatorContent.includes('className="w-5 h-5 md:hidden flex-shrink-0"'),
     "AdaptiveStatusIndicator must render LogoIcon directly on mobile without a square box"
   );
   assert.ok(!indicatorContent.includes('>NX<'), "AdaptiveStatusIndicator must replace text 'NX' with LogoIcon");

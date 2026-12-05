@@ -1743,7 +1743,7 @@ const AssistantMessageItem = React.memo(
             data-ask-nexarion-ignore="true"
             className="flex md:hidden items-center gap-2 px-0.5 min-h-[24px] select-none"
           >
-            <LogoIcon className="w-5 h-5 sm:w-[22px] sm:h-[22px] mix-blend-screen" />
+            <LogoIcon className="w-5 h-5 sm:w-[22px] sm:h-[22px]" />
             <span className="text-xs sm:text-[13px] font-medium text-neutral-300 leading-none tracking-wide">
               Nexarion
             </span>

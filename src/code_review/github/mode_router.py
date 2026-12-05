@@ -89,16 +89,22 @@ _POSSESSIVE_REPO_RE = re.compile(
 )
 
 _REPO_TARGET_VERB_RE = re.compile(
-    r"\b(?:inspect|analyze|audit|review|scan|explore|examine|check|search|fetch|list|summarize)\b"
-    r".{0,120}"
-    r"\b(?:(?:my|our|this|the)\s+(?:[A-Za-z0-9_.-]+\s+)?(?:github\s+)?(?:repos?|repository|repositories|codebase)|"
-    r"github\s+repos?(?:itory|itories)?)\b",
+    r"\b(?:inspect|analyze|analyse|audit|review|scan|explore|examine|check|search|fetch|list|summarize|read|explain)\b"
+    r".{0,140}"
+    r"(?:\b(?:my|our|this|the)\s+(?:[A-Za-z0-9_.-]+\s+)?(?:github\s+)?(?:repos?|repository|repositories|codebase)\b"
+    r"|\b[A-Za-z0-9][A-Za-z0-9_.-]{1,40}\s+(?:github\s+)?(?:repos?|repository|repositories|codebase)\b"
+    r"|\bgithub\s+repos?(?:itory|itories)?\b)",
     re.IGNORECASE,
 )
 
 _REPO_SCOPE_PHRASE_RE = re.compile(
     r"\b(?:in|of|from|on|inside|across)\s+(?:(?:my|our|this|the)\s+)?"
     r"(?:(?:[A-Za-z0-9_.-]+\s+)?(?:github\s+)?(?:repos?|repository|codebase))\b",
+    re.IGNORECASE,
+)
+
+_README_IN_REPO_RE = re.compile(
+    r"\bread(?:me)?\b.{0,80}\b(?:readme(?:\.md)?|docs?|repository|repo|codebase)\b",
     re.IGNORECASE,
 )
 
@@ -254,6 +260,7 @@ class IntentClassifier:
         document_context: str | None = None,
         explicit_repo: str | None = None,
         has_locked_repo: bool = False,
+        known_repo_names: set[str] | list[str] | None = None,
     ) -> UserIntent:
         clean = (prompt or "").strip()
         lower = clean.lower()
@@ -276,16 +283,62 @@ class IntentClassifier:
         prose_only = _FENCED_CODE_BLOCK_RE.sub(" ", clean).strip() or clean
         prose_lower = prose_only.lower()
 
+        # Check explicit mention of a user's connected repository name paired with inspection/codebase verbs.
+        mentions_known_repo = False
+        if known_repo_names and not _EDUCATIONAL_CONCEPT_RE.search(prose_only):
+            repo_action_cues = (
+                "inspect",
+                "analyze",
+                "analyse",
+                "audit",
+                "review",
+                "scan",
+                "explore",
+                "examine",
+                "check",
+                "read",
+                "readme",
+                "explain",
+                "architecture",
+                "backend",
+                "frontend",
+                "database",
+                "codebase",
+                "repo",
+                "repository",
+                "structure",
+                "files",
+                "bugs",
+                "security",
+            )
+            if any(cue in prose_lower for cue in repo_action_cues):
+                for rname in known_repo_names:
+                    short = rname.split("/")[-1].strip().lower()
+                    if len(short) >= 3 and re.search(rf"(?<![a-z0-9_]){re.escape(short)}(?![a-z0-9_])", prose_lower):
+                        mentions_known_repo = True
+                        break
+
         has_repo_list_ask = any(p in prose_lower for p in REPO_LIST_PHRASES)
         has_targeted_pr = bool(_TARGETED_PR_ACTION_RE.search(prose_only)) and not bool(
             re.search(r"\bwhat\s+is\s+a\s+pull\s+request\b", prose_lower)
         )
         has_explicit_repo_target = bool(
-            _POSSESSIVE_REPO_RE.search(prose_only)
+            mentions_known_repo
+            or _POSSESSIVE_REPO_RE.search(prose_only)
             or _REPO_TARGET_VERB_RE.search(prose_only)
             or _REPO_SCOPE_PHRASE_RE.search(prose_only)
             or _GITHUB_COMMITS_WORKFLOW_RE.search(prose_only)
+            or (
+                _README_IN_REPO_RE.search(prose_only)
+                and any(tok in prose_lower for tok in ("repo", "repository", "codebase", "github"))
+            )
         )
+        # Guard: educational prompts like "explain git repository" or "what is a repository" stay educational.
+        if has_explicit_repo_target and re.search(
+            r"\b(?:what\s+is\s+(?:a|an)|how\s+does\s+(?:a|an))\s+(?:git\s+|github\s+)?(?:repo|repository|codebase)\b",
+            prose_lower,
+        ):
+            has_explicit_repo_target = False
 
         # Inline/pasted code analysis without any repo target stays local to the pasted code
         if _PASTED_CODE_CUE_RE.search(clean) and not has_explicit_repo_target and not has_targeted_pr:
@@ -546,6 +599,43 @@ class ToolExecutionRouter:
     """Unified router resolving mode, prompt intent, GitHub authorization, and initial progress."""
 
     @staticmethod
+    def _collect_known_repo_names(db: Session | None, user: UserRecord | None) -> list[str]:
+        if db is None or user is None:
+            return []
+        names: list[str] = []
+        try:
+            from code_review.db.models import ConversationRepositoryContextRecord
+            from code_review.github.cache import get_github_cache
+
+            rows = (
+                db.query(ConversationRepositoryContextRecord.repository_full_name)
+                .filter(ConversationRepositoryContextRecord.user_id == user.id)
+                .limit(20)
+                .all()
+            )
+            for (full_name,) in rows:
+                if full_name and full_name not in names:
+                    names.append(str(full_name))
+
+            cache = get_github_cache()
+            user_scope = f"user:{user.id}"
+            for cached_key in (
+                cache.build_key(user_scope, "list_repos", extra={"limit": 100}),
+                cache.build_key(user_scope, "list_repos", extra={"limit": 50}),
+                cache.build_key(user_scope, "list_repos", extra={"limit": 20}),
+            ):
+                cached = cache.get(cached_key)
+                if isinstance(cached, list):
+                    for item in cached:
+                        if isinstance(item, dict) and item.get("full_name"):
+                            fn = str(item["full_name"])
+                            if fn not in names:
+                                names.append(fn)
+        except Exception:
+            pass
+        return names
+
+    @staticmethod
     def plan_chat_request(
         *,
         prompt: str,
@@ -562,6 +652,7 @@ class ToolExecutionRouter:
         # In Normal Mode, never treat a prior locked repo context as implicit GitHub intent
         effective_locked_repo = bool(has_locked_repo) if mode == "github" else False
         effective_explicit_repo = explicit_repo if (mode == "github" or explicit_repo) else None
+        known_repos = ToolExecutionRouter._collect_known_repo_names(db, user)
 
         intent = IntentClassifier.classify(
             prompt,
@@ -570,6 +661,7 @@ class ToolExecutionRouter:
             document_context=document_context,
             explicit_repo=effective_explicit_repo,
             has_locked_repo=effective_locked_repo,
+            known_repo_names=known_repos,
         )
 
         guard = GitHubToolGuard.authorize(

@@ -158,7 +158,7 @@ def is_sensitive_repo_path(path: str) -> bool:
     basename = norm.split("/")[-1].lower()
     if basename in SENSITIVE_BASENAMES:
         return True
-    if basename.startswith(".env.") and basename != ".env.example":
+    if basename.startswith(".env.") and not basename.endswith((".example", ".sample", ".template")):
         return True
     suffix = Path(basename).suffix.lower()
     if suffix in SENSITIVE_EXTENSIONS:
@@ -166,6 +166,25 @@ def is_sensitive_repo_path(path: str) -> bool:
     if "secret" in basename and suffix in {".json", ".yaml", ".yml", ".toml", ".ini"}:
         return True
     return False
+
+
+def classify_excluded_path(path: str) -> str | None:
+    """Return exclusion reason if a repository path should not be inspected, else None."""
+    norm = path.replace("\\", "/").strip("/")
+    if not norm:
+        return None
+    if is_sensitive_repo_path(norm):
+        return "sensitive_file"
+    parts = norm.split("/")
+    if any(p in IGNORED_PATH_SEGMENTS for p in parts):
+        return "ignored_directory"
+    basename = parts[-1].lower()
+    if basename.endswith(".min.js") or basename.endswith(".min.css"):
+        return "minified_asset"
+    suffix = Path(basename).suffix.lower()
+    if suffix in BINARY_EXTENSIONS:
+        return "binary_extension"
+    return None
 
 
 class GitHubService:
@@ -227,10 +246,16 @@ class GitHubService:
                 "GitHub authorization expired or was revoked. Please reconnect GitHub.",
                 error_code="GITHUB_TOKEN_EXPIRED",
             )
+        if resp.status_code == 429:
+            retry_after = resp.headers.get("Retry-After", "")
+            hint = f" Retry after {retry_after}s." if retry_after else ""
+            raise GitHubRateLimitError(
+                f"GitHub API rate limit exceeded (429).{hint} Wait a moment or connect your GitHub account."
+            )
         if resp.status_code == 403:
             remaining = resp.headers.get("X-RateLimit-Remaining", "")
             text_lower = (resp.text or "").lower()
-            if remaining == "0" or "rate limit" in text_lower:
+            if remaining == "0" or "rate limit" in text_lower or "secondary rate limit" in text_lower:
                 raise GitHubRateLimitError(
                     "GitHub API rate limit reached. Wait a moment or connect your GitHub account."
                 )
@@ -480,28 +505,38 @@ class GitHubService:
             return result
 
         with httpx.Client(timeout=20.0) as client:
-            resp = client.get(
-                f"{GITHUB_API_BASE}/user/repos?sort=updated&per_page={min(100, limit)}",
-                headers=headers,
-            )
-            if resp.status_code == 403:
-                # Fallback for installation tokens without ghs_ prefix
-                try:
-                    result = self.list_installation_repositories(token=active_token, limit=limit)
-                    if not token:
-                        self._cache.set(cache_key, result, ttl=120.0)
-                    return result
-                except Exception:
-                    pass
-            if resp.status_code == 401:
-                raise GitHubAuthError(f"GitHub 401 Unauthorized listing repositories: {resp.text}")
-            if resp.status_code == 403:
-                raise GitHubAuthError(f"GitHub 403 Forbidden listing repositories: {resp.text}")
-            if resp.status_code == 404:
-                raise GitHubNotFoundError("GitHub repositories not found: 404")
-            resp.raise_for_status()
-            repos = resp.json()
-            result = [self._normalize_repo(r) for r in repos]
+            all_repos: list[dict[str, Any]] = []
+            page = 1
+            per_page = min(100, max(1, limit))
+            while len(all_repos) < limit:
+                resp = client.get(
+                    f"{GITHUB_API_BASE}/user/repos?sort=updated&per_page={per_page}&page={page}",
+                    headers=headers,
+                )
+                if resp.status_code == 403 and page == 1:
+                    # Fallback for installation tokens without ghs_ prefix
+                    try:
+                        result = self.list_installation_repositories(token=active_token, limit=limit)
+                        if not token:
+                            self._cache.set(cache_key, result, ttl=120.0)
+                        return result
+                    except Exception:
+                        pass
+                if resp.status_code == 401:
+                    raise GitHubAuthError(f"GitHub 401 Unauthorized listing repositories: {resp.text}")
+                if resp.status_code == 403:
+                    raise GitHubAuthError(f"GitHub 403 Forbidden listing repositories: {resp.text}")
+                if resp.status_code == 404:
+                    raise GitHubNotFoundError("GitHub repositories not found: 404")
+                resp.raise_for_status()
+                batch = resp.json()
+                if not isinstance(batch, list) or not batch:
+                    break
+                all_repos.extend(self._normalize_repo(r) for r in batch)
+                if len(batch) < per_page:
+                    break
+                page += 1
+            result = all_repos[:limit]
             if not token:
                 self._cache.set(cache_key, result, ttl=120.0)
             return result
@@ -996,6 +1031,58 @@ class GitHubService:
         self._cache.set(cache_key, branches, ttl=120.0)
         return branches
 
+    def _walk_subtree_fallback(
+        self,
+        owner: str,
+        repo: str,
+        root_ref: str,
+        *,
+        max_entries: int,
+        max_subtrees: int = 80,
+    ) -> tuple[list[dict[str, Any]], bool]:
+        """Walk nested git trees non-recursively when recursive tree API returns truncated=True."""
+        collected: list[dict[str, Any]] = []
+        queue: list[tuple[str, str]] = [("", root_ref)]
+        visited_shas: set[str] = set()
+        requests_made = 0
+        still_truncated = False
+
+        while queue:
+            if requests_made >= max_subtrees or len(collected) >= max_entries * 2:
+                still_truncated = True
+                break
+            prefix, tree_ref = queue.pop(0)
+            if tree_ref in visited_shas and prefix:
+                continue
+            visited_shas.add(tree_ref)
+            requests_made += 1
+            node = self._get_json(
+                f"{GITHUB_API_BASE}/repos/{owner}/{repo}/git/trees/{urllib.parse.quote(tree_ref, safe='')}",
+                context_msg=f"{owner}/{repo} subtree {prefix or '/'}",
+            )
+            items = node.get("tree", []) if isinstance(node, dict) else []
+            for item in items:
+                rel_name = str(item.get("path") or "").strip("/")
+                if not rel_name:
+                    continue
+                full_path = f"{prefix}/{rel_name}" if prefix else rel_name
+                entry_type = item.get("type", "blob")
+                entry_sha = item.get("sha", "")
+                collected.append(
+                    {
+                        "path": full_path,
+                        "type": entry_type,
+                        "size": item.get("size", 0),
+                        "sha": entry_sha,
+                    }
+                )
+                if entry_type == "tree" and entry_sha:
+                    # Skip recursing into ignored directories like node_modules or .git
+                    if not classify_excluded_path(f"{full_path}/_probe"):
+                        queue.append((full_path, entry_sha))
+
+        return collected, still_truncated
+
     def get_repository_tree(
         self,
         owner: str,
@@ -1003,7 +1090,7 @@ class GitHubService:
         ref: str | None = None,
         *,
         recursive: bool = True,
-        max_entries: int = 500,
+        max_entries: int = 5000,
     ) -> dict[str, Any]:
         self._authorize_operation("get_repository_tree", owner=owner, repo=repo)
         repo_slug = f"{owner}/{repo}"
@@ -1038,15 +1125,58 @@ class GitHubService:
                 "sha": None,
                 "truncated": False,
                 "empty": True,
+                "total_unfiltered": 0,
                 "entries": [],
+                "excluded_summary": {},
+                "excluded_paths": [],
+                "fallback_used": False,
             }
 
         raw_tree = data.get("tree", []) if isinstance(data, dict) else []
+        api_truncated = bool(data.get("truncated", False)) if isinstance(data, dict) else False
+        fallback_used = False
+        fallback_truncated = False
+
+        if recursive and api_truncated:
+            try:
+                walked, fallback_truncated = self._walk_subtree_fallback(
+                    owner,
+                    repo,
+                    data.get("sha") or target_ref,
+                    max_entries=max_entries,
+                )
+                if walked:
+                    raw_tree = walked
+                    fallback_used = True
+            except Exception as exc:
+                logger.warning("Subtree fallback failed for %s@%s: %s", repo_slug, target_ref, exc)
+
         filtered: list[dict[str, Any]] = []
+        seen_paths: set[str] = set()
+        excluded_summary: dict[str, int] = {}
+        excluded_paths: list[dict[str, str]] = []
+        capped_by_limit = False
+
         for item in raw_tree:
-            item_path = item.get("path", "")
-            if is_ignored_repo_path(item_path) or is_sensitive_repo_path(item_path):
+            item_path = str(item.get("path", "")).replace("\\", "/").strip("/")
+            if not item_path or item_path in seen_paths:
                 continue
+            seen_paths.add(item_path)
+
+            reason = classify_excluded_path(item_path)
+            if reason is not None:
+                excluded_summary[reason] = excluded_summary.get(reason, 0) + 1
+                if len(excluded_paths) < 100:
+                    excluded_paths.append({"path": item_path, "reason": reason})
+                continue
+
+            if len(filtered) >= max_entries:
+                capped_by_limit = True
+                excluded_summary["max_entries_cap"] = excluded_summary.get("max_entries_cap", 0) + 1
+                if len(excluded_paths) < 100:
+                    excluded_paths.append({"path": item_path, "reason": "max_entries_cap"})
+                continue
+
             filtered.append(
                 {
                     "path": item_path,
@@ -1055,17 +1185,19 @@ class GitHubService:
                     "sha": item.get("sha", ""),
                 }
             )
-            if len(filtered) >= max_entries:
-                break
 
+        is_truncated = (api_truncated and not fallback_used) or fallback_truncated or capped_by_limit
         result = {
             "repository": repo_slug,
             "ref": target_ref,
-            "sha": data.get("sha"),
-            "truncated": bool(data.get("truncated", False)) or len(raw_tree) > max_entries,
+            "sha": data.get("sha") if isinstance(data, dict) else None,
+            "truncated": is_truncated,
             "empty": len(raw_tree) == 0,
             "total_unfiltered": len(raw_tree),
             "entries": filtered,
+            "excluded_summary": excluded_summary,
+            "excluded_paths": excluded_paths,
+            "fallback_used": fallback_used,
         }
         self._cache.set(cache_key, result, ttl=300.0)
         return result
