@@ -45,6 +45,7 @@ import { FilePreviewModal } from "./FilePreviewModal";
 import { FeedbackModal } from "./FeedbackModal";
 import { feedbackApi } from "../../services/api";
 import { ComposerIntegrationsMenu } from "./ComposerIntegrationsMenu";
+import { InspectionJobCard } from "./InspectionJobCard";
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -116,6 +117,10 @@ interface AIConversationWorkspaceProps {
   onConnectGitHub?: () => void;
   onOpenGitHubSettings?: () => void;
   onSelectRepoCandidate?: (repo: GitHubRepo) => void;
+  onResumeInspectionJob?: (jobId: string) => void;
+  onRetryFailedInspectionJob?: (jobId: string) => void;
+  onCancelInspectionJob?: (jobId: string) => void;
+  onReconnectInspectionJob?: (jobId: string) => void;
 }
 
 export const AIConversationWorkspace: React.FC<AIConversationWorkspaceProps> = React.memo(({
@@ -153,6 +158,10 @@ export const AIConversationWorkspace: React.FC<AIConversationWorkspaceProps> = R
   onConnectGitHub,
   onOpenGitHubSettings,
   onSelectRepoCandidate,
+  onResumeInspectionJob,
+  onRetryFailedInspectionJob,
+  onCancelInspectionJob,
+  onReconnectInspectionJob,
 }) => {
   const [input, setInput] = useState("");
   const [diffContext, setDiffContext] = useState("");
@@ -1280,6 +1289,10 @@ export const AIConversationWorkspace: React.FC<AIConversationWorkspaceProps> = R
                     onFeedback={handleFeedback}
                     onOpenFeedback={handleOpenFeedback}
                     onRetry={() => onRetryMessage && onRetryMessage(msg.id)}
+                    onResumeInspectionJob={onResumeInspectionJob}
+                    onRetryFailedInspectionJob={onRetryFailedInspectionJob}
+                    onCancelInspectionJob={onCancelInspectionJob}
+                    onReconnectInspectionJob={onReconnectInspectionJob}
                   />
                 );
               })}
@@ -1698,6 +1711,10 @@ const AssistantMessageItem = React.memo(
       onFeedback: (messageId: string, feedback: "helpful" | "unhelpful" | null) => void;
       onOpenFeedback?: (messageId: string, content: string) => void;
       onRetry?: () => void;
+      onResumeInspectionJob?: (jobId: string) => void;
+      onRetryFailedInspectionJob?: (jobId: string) => void;
+      onCancelInspectionJob?: (jobId: string) => void;
+      onReconnectInspectionJob?: (jobId: string) => void;
     }
   >(
     (
@@ -1713,6 +1730,10 @@ const AssistantMessageItem = React.memo(
         onFeedback,
         onOpenFeedback,
         onRetry,
+        onResumeInspectionJob,
+        onRetryFailedInspectionJob,
+        onCancelInspectionJob,
+        onReconnectInspectionJob,
       },
       ref
     ) => {
@@ -1722,6 +1743,7 @@ const AssistantMessageItem = React.memo(
       const isError = message.status === "error";
       const hasContent = Boolean(message.content && message.content.trim().length > 0);
       const hasCandidates = Boolean(message.repoCandidates && message.repoCandidates.length > 0);
+      const hasInspectionJob = Boolean(message.inspectionJob);
 
       return (
         <div
@@ -1750,7 +1772,7 @@ const AssistantMessageItem = React.memo(
           </div>
 
           <div className="flex flex-col flex-1 min-w-0 w-full max-w-full">
-            {isStreaming && !hasContent ? (
+            {isStreaming && !hasContent && !hasInspectionJob ? (
               <AdaptiveStatusIndicator
                 state={generationState}
                 type={generationType}
@@ -1782,6 +1804,17 @@ const AssistantMessageItem = React.memo(
                       </span>
                     )}
                   </div>
+                )}
+
+                {message.inspectionJob && (
+                  <InspectionJobCard
+                    job={message.inspectionJob}
+                    connectionLost={message.connectionLost}
+                    onResume={onResumeInspectionJob}
+                    onRetryFailed={onRetryFailedInspectionJob}
+                    onCancel={onCancelInspectionJob}
+                    onReconnect={onReconnectInspectionJob}
+                  />
                 )}
 
                 {hasContent && (

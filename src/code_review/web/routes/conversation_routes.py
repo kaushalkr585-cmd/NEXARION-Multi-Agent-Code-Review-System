@@ -47,14 +47,24 @@ from code_review.db.models import (
     MessageRecord,
     UserRecord,
 )
-from code_review.github.auth_resolver import ensure_github_tables
-from code_review.github.chat_orchestrator import GitHubChatOrchestrator
+from code_review.github.auth_resolver import ensure_github_tables, resolve_user_github_context
+from code_review.github.chat_orchestrator import (
+    GitHubChatOrchestrator,
+    _match_repositories_to_prompt,
+    is_full_repo_inspection_intent,
+)
+from code_review.github.inspection_jobs import (
+    ensure_inspection_tables,
+    get_inspection_job_manager,
+    serialize_job,
+)
 from code_review.github.mode_router import (
     ChatModeResolver,
     ProgressMessageManager,
     ToolExecutionRouter,
     ToolRoutePlan,
     UserIntent,
+    extract_explicit_repo_slug,
 )
 from code_review.llm.client import OllamaClient
 from code_review.llm.factory import get_llm_client
@@ -2347,6 +2357,7 @@ def _create_streaming_response(
         generation_ms: float | None = None
         recorded = False
         client: Any = None
+        linked_message_id = target_message_id
 
         auth_db_ms = (stage_timings_ms or {}).get("auth_db_ms")
         memory_ms = (stage_timings_ms or {}).get("memory_ms")
@@ -2486,128 +2497,357 @@ def _create_streaming_response(
             t_model_start = time.perf_counter()
 
             if resolved_plan.use_github_orchestrator:
-                evt_queue: asyncio.Queue[tuple[str, Any]] = asyncio.Queue()
-                stop_event = threading.Event()
-                loop = asyncio.get_running_loop()
-                session_factory = get_session_factory()
-
-                def _gh_worker() -> None:
+                # Try durable checkpointed background job execution for full repository-wide inspections
+                durable_job_id: str | None = None
+                durable_repo_info: tuple[str, str, str] | None = None
+                if (
+                    resolved_plan.allow_github_tools
+                    and resolved_plan.intent == UserIntent.GITHUB_REPO_INSPECTION
+                    and is_full_repo_inspection_intent(last_prompt)
+                ):
                     try:
-                        with session_factory() as gh_db:
-                            user_rec = (
-                                gh_db.query(UserRecord).filter(UserRecord.id == user_id).first()
-                                if user_id
-                                else None
-                            )
-                            gh_orch = GitHubChatOrchestrator(
-                                db=gh_db,
-                                user=user_rec,
+                        from code_review.github.access_guard import GitHubAccessGuard, grant_scope
+                        from code_review.github.service import GitHubService
+
+                        explicit_slug = github_repo or extract_explicit_repo_slug(last_prompt)
+                        if explicit_slug and "/" in explicit_slug:
+                            o_p, r_p = explicit_slug.split("/", 1)
+                            durable_repo_info = (o_p.strip(), r_p.strip(), "main")
+                        else:
+                            sf_resolve = get_session_factory()
+                            with sf_resolve() as res_db:
+                                u_resolve = (
+                                    res_db.query(UserRecord).filter(UserRecord.id == user_id).first()
+                                    if user_id
+                                    else None
+                                )
+                                auth_res = resolve_user_github_context(res_db, u_resolve)
+                                if auth_res.connected:
+                                    r_grant = GitHubAccessGuard.authorize_chat_turn(
+                                        db=res_db,
+                                        user=u_resolve,
+                                        conversation_id=conversation_id,
+                                        mode=resolved_plan.mode,
+                                        intent=resolved_plan.intent.value,
+                                        is_github_intent=True,
+                                        allow_tools=True,
+                                        allowed_tools={"get_user_repositories", "get_repository_details"},
+                                        explicit_repo=None,
+                                        auth_connected=True,
+                                        auth_status=auth_res.connection_status,
+                                        operation="resolve_durable_inspection_repo",
+                                        reason="Resolve target repo for durable inspection job",
+                                    )
+                                    if r_grant:
+                                        with grant_scope(r_grant):
+                                            gh_tmp = GitHubService(
+                                                auth_res.token,
+                                                cache_scope=auth_res.cache_scope,
+                                                access_grant=r_grant,
+                                                bound_user=u_resolve,
+                                                db=res_db,
+                                            )
+                                            repos_list = gh_tmp.list_repositories(limit=100)
+                                            matched_r, _ = _match_repositories_to_prompt(last_prompt, repos_list)
+                                            if matched_r and "/" in (matched_r.get("full_name") or ""):
+                                                o_p, r_p = matched_r["full_name"].split("/", 1)
+                                                durable_repo_info = (
+                                                    o_p.strip(),
+                                                    r_p.strip(),
+                                                    str(matched_r.get("default_branch") or "main"),
+                                                )
+                    except Exception as resolve_exc:
+                        logger.debug("Durable inspection repo pre-resolution fell back to orchestrator: %s", resolve_exc)
+
+                if durable_repo_info is not None:
+                    d_owner, d_repo, d_branch = durable_repo_info
+                    ensure_inspection_tables()
+                    mgr = get_inspection_job_manager()
+                    sf_job = get_session_factory()
+                    with sf_job() as jdb:
+                        if not linked_message_id:
+                            placeholder_msg = MessageRecord(
                                 conversation_id=conversation_id,
-                                llm_client=client,
-                                base_system_prompt=system_prompt,
-                                chat_mode=resolved_plan.mode,
-                                allowed_tools=resolved_plan.allowed_tools,
-                                persist_repo_context=resolved_plan.persist_repo_context,
-                                guard_decision=resolved_plan.guard,
+                                role="assistant",
+                                content=f"# Repository Inspection: {d_owner}/{d_repo}\n\nStarting durable repository inspection...",
                             )
-                            for evt in gh_orch.run_stream(
-                                prompt=last_prompt,
-                                history=trimmed_history,
-                                explicit_repo=github_repo,
-                            ):
-                                if stop_event.is_set():
-                                    break
-                                loop.call_soon_threadsafe(evt_queue.put_nowait, ("evt", evt))
-                    except Exception as worker_exc:
-                        loop.call_soon_threadsafe(evt_queue.put_nowait, ("err", worker_exc))
-                    finally:
-                        loop.call_soon_threadsafe(evt_queue.put_nowait, ("end", None))
+                            jdb.add(placeholder_msg)
+                            jdb.commit()
+                            jdb.refresh(placeholder_msg)
+                            linked_message_id = placeholder_msg.id
 
-                worker_thread = threading.Thread(
-                    target=_gh_worker,
-                    name=f"gh-orch-{trace_id}",
-                    daemon=True,
-                )
-                worker_thread.start()
+                        job_rec, deduplicated = mgr.create_or_reuse_job(
+                            jdb,
+                            conversation_id=conversation_id,
+                            user_id=user_id,
+                            owner=d_owner,
+                            repo=d_repo,
+                            branch=d_branch,
+                            prompt=last_prompt,
+                            provider=active_provider,
+                            model_name=str(effective_model),
+                            chat_mode=resolved_plan.mode,
+                            persist_repo_context=resolved_plan.persist_repo_context,
+                            message_id=linked_message_id,
+                        )
+                        durable_job_id = job_rec.id
+                        if not linked_message_id and job_rec.message_id:
+                            linked_message_id = job_rec.message_id
+                        initial_job_snap = serialize_job(job_rec)
 
-                heartbeat_interval = 4.0
-                gh_overall_deadline = time.perf_counter() + max(
-                    120.0, settings.llm_timeout_seconds + 60.0
-                )
-                pending_evt_task: asyncio.Task[tuple[str, Any]] | None = None
-                try:
+                    if not deduplicated:
+                        mgr.dispatch_background(durable_job_id, llm_client=client)
+
+                    yield (
+                        f"event: inspection_job\n"
+                        f"data: {json.dumps({'job': initial_job_snap, 'deduplicated': deduplicated, 'seq': 0})}\n\n"
+                    )
+                    yield (
+                        f"event: repo_meta\n"
+                        f"data: {json.dumps({'repository': f'{d_owner}/{d_repo}', 'branch': d_branch, 'commit_sha': initial_job_snap.get('commit_sha')})}\n\n"
+                    )
+
+                    # Tail persisted job events cleanly without killing the background job on SSE disconnect
+                    from code_review.db.models import (
+                        RepositoryInspectionEventRecord,
+                        RepositoryInspectionJobRecord,
+                    )
+
+                    event_cursor = 0
+                    last_hb = time.monotonic()
+                    heartbeat_interval = 4.0
+                    emitted_header = False
+
                     while True:
                         if not _is_active_stream(conversation_id, trace_id):
                             termination_reason = "cancelled"
-                            stop_event.set()
                             break
                         if request is not None and await request.is_disconnected():
+                            # Client disconnect MUST NOT kill the background inspection job!
                             termination_reason = "disconnected"
-                            stop_event.set()
                             break
-                        now = time.perf_counter()
-                        if now > gh_overall_deadline:
-                            stop_event.set()
-                            raise TimeoutError(
-                                f"GitHub repository stream exceeded overall deadline for {effective_model}"
-                            )
-                        if pending_evt_task is None:
-                            pending_evt_task = asyncio.create_task(evt_queue.get())
-                        wait_slice = min(
-                            heartbeat_interval, max(0.1, gh_overall_deadline - now)
-                        )
-                        done, _ = await asyncio.wait({pending_evt_task}, timeout=wait_slice)
-                        if not done:
-                            yield ": keep-alive\n\n"
-                            continue
 
-                        item_kind, item_payload = pending_evt_task.result()
-                        pending_evt_task = None
-                        if item_kind == "end":
-                            break
-                        if item_kind == "err":
-                            raise item_payload
-
-                        evt = item_payload
-                        evt_type = evt.get("type")
-                        if evt_type == "status":
-                            yield (
-                                f"event: status\n"
-                                f"data: {json.dumps({'stage': evt.get('stage'), 'detail': evt.get('detail')})}\n\n"
-                            )
-                        elif evt_type == "repo_select":
-                            yield (
-                                f"event: repo_select\n"
-                                f"data: {json.dumps({'candidates': evt.get('candidates', []), 'message': evt.get('message', '')})}\n\n"
-                            )
-                        elif evt_type == "meta":
-                            yield (
-                                f"event: repo_meta\n"
-                                f"data: {json.dumps({'repository': evt.get('repository'), 'branch': evt.get('branch'), 'commit_sha': evt.get('commit_sha')})}\n\n"
-                            )
-                        elif evt_type == "token":
-                            chunk = evt.get("chunk", "")
-                            if not chunk:
-                                continue
-                            if ttft is None:
-                                ttft = time.perf_counter() - t0
-                                logger.info(
-                                    "[TRACE: %s] First GitHub token rendered at TTFT=%.3fs",
-                                    trace_id,
-                                    ttft,
+                        with sf_job() as tdb:
+                            ev_rows = (
+                                tdb.query(RepositoryInspectionEventRecord)
+                                .filter(
+                                    RepositoryInspectionEventRecord.job_id == durable_job_id,
+                                    RepositoryInspectionEventRecord.seq > event_cursor,
                                 )
-                            chunks.append(chunk)
-                            token_count += 1
-                            yield f"event: token\ndata: {json.dumps({'chunk': chunk})}\n\n"
-                finally:
-                    stop_event.set()
-                    if pending_evt_task is not None and not pending_evt_task.done():
-                        pending_evt_task.cancel()
+                                .order_by(RepositoryInspectionEventRecord.seq.asc())
+                                .all()
+                            )
+                            jrow = (
+                                tdb.query(RepositoryInspectionJobRecord)
+                                .filter(RepositoryInspectionJobRecord.id == durable_job_id)
+                                .first()
+                            )
+                            j_snap = serialize_job(jrow) if jrow else None
+                            j_status = jrow.status if jrow else "FAILED"
+
+                        if ev_rows:
+                            for ev in ev_rows:
+                                event_cursor = ev.seq
+                                epayload = ev.payload_json or {}
+                                etype = ev.event_type
+
+                                if etype == "stage_update":
+                                    st_name = epayload.get("stage", "exploring")
+                                    ui_stage = "analyzing" if st_name in ("agent_analysis", "evidence_validation") else (
+                                        "finalizing" if st_name in ("report_generation", "persistence") else "exploring"
+                                    )
+                                    st_detail = f"Stage: {st_name.replace('_', ' ')} ({epayload.get('stage_status', '')})..."
+                                    yield f"event: status\ndata: {json.dumps({'stage': ui_stage, 'detail': st_detail})}\n\n"
+                                    if epayload.get("job"):
+                                        yield f"event: inspection_job\ndata: {json.dumps({'job': epayload['job'], 'seq': event_cursor})}\n\n"
+                                elif etype == "section_update":
+                                    sec = epayload.get("section") or {}
+                                    if epayload.get("job"):
+                                        yield f"event: inspection_job\ndata: {json.dumps({'job': epayload['job'], 'seq': event_cursor})}\n\n"
+                                    if not emitted_header:
+                                        emitted_header = True
+                                        hdr = f"# Repository Inspection: {d_owner}/{d_repo}\n\n"
+                                        chunks.append(hdr)
+                                        token_count += 1
+                                        if ttft is None:
+                                            ttft = time.perf_counter() - t0
+                                        yield f"event: token\ndata: {json.dumps({'chunk': hdr})}\n\n"
+
+                                    sec_title = sec.get("title") or "Section"
+                                    sec_status = sec.get("status")
+                                    if sec_status == "COMPLETED" and (sec.get("content") or "").strip():
+                                        scontent = sec["content"].strip()
+                                        block = (
+                                            f"{scontent}\n\n"
+                                            if scontent.lstrip().startswith("#")
+                                            else f"## {sec_title}\n\n{scontent}\n\n"
+                                        )
+                                        chunks.append(block)
+                                        token_count += 1
+                                        if ttft is None:
+                                            ttft = time.perf_counter() - t0
+                                        yield f"event: token\ndata: {json.dumps({'chunk': block})}\n\n"
+                                    elif sec_status == "FAILED":
+                                        warn_block = (
+                                            f"## {sec_title}\n\n"
+                                            f"> **Section Failed:** {sec.get('error_message') or 'Generation error'}. "
+                                            "Use **Retry Failed Stage** to regenerate this section.\n\n"
+                                        )
+                                        chunks.append(warn_block)
+                                        token_count += 1
+                                        yield f"event: token\ndata: {json.dumps({'chunk': warn_block})}\n\n"
+                            last_hb = time.monotonic()
+
+                        if j_status in ("COMPLETED", "PARTIAL", "FAILED", "CANCELLED"):
+                            if j_snap:
+                                yield f"event: inspection_job\ndata: {json.dumps({'job': j_snap, 'seq': event_cursor})}\n\n"
+                                yield (
+                                    f"event: repo_meta\n"
+                                    f"data: {json.dumps({'repository': j_snap.get('repository'), 'branch': j_snap.get('branch'), 'commit_sha': j_snap.get('commit_sha')})}\n\n"
+                                )
+                            if j_status == "FAILED" and not (j_snap and (j_snap.get("final_report") or "").strip()):
+                                raise RuntimeError(
+                                    (j_snap or {}).get("error_message")
+                                    or "Repository inspection failed."
+                                )
+                            if j_snap and (j_snap.get("final_report") or "").strip():
+                                chunks = [j_snap["final_report"]]
+                                if ttft is None:
+                                    ttft = time.perf_counter() - t0
+                            break
+
+                        now = time.monotonic()
+                        if now - last_hb >= heartbeat_interval:
+                            last_hb = now
+                            yield ": keep-alive\n\n"
+                            yield (
+                                f"event: heartbeat\n"
+                                f"data: {json.dumps({'job_id': durable_job_id, 'status': j_status, 'seq': event_cursor})}\n\n"
+                            )
+                        await asyncio.sleep(0.35)
+                else:
+                    evt_queue: asyncio.Queue[tuple[str, Any]] = asyncio.Queue()
+                    stop_event = threading.Event()
+                    loop = asyncio.get_running_loop()
+                    session_factory = get_session_factory()
+
+                    def _gh_worker() -> None:
                         try:
-                            await pending_evt_task
-                        except (asyncio.CancelledError, Exception):
-                            pass
-                    worker_thread.join(timeout=1.0)
+                            with session_factory() as gh_db:
+                                user_rec = (
+                                    gh_db.query(UserRecord).filter(UserRecord.id == user_id).first()
+                                    if user_id
+                                    else None
+                                )
+                                gh_orch = GitHubChatOrchestrator(
+                                    db=gh_db,
+                                    user=user_rec,
+                                    conversation_id=conversation_id,
+                                    llm_client=client,
+                                    base_system_prompt=system_prompt,
+                                    chat_mode=resolved_plan.mode,
+                                    allowed_tools=resolved_plan.allowed_tools,
+                                    persist_repo_context=resolved_plan.persist_repo_context,
+                                    guard_decision=resolved_plan.guard,
+                                )
+                                for evt in gh_orch.run_stream(
+                                    prompt=last_prompt,
+                                    history=trimmed_history,
+                                    explicit_repo=github_repo,
+                                ):
+                                    if stop_event.is_set():
+                                        break
+                                    loop.call_soon_threadsafe(evt_queue.put_nowait, ("evt", evt))
+                        except Exception as worker_exc:
+                            loop.call_soon_threadsafe(evt_queue.put_nowait, ("err", worker_exc))
+                        finally:
+                            loop.call_soon_threadsafe(evt_queue.put_nowait, ("end", None))
+
+                    worker_thread = threading.Thread(
+                        target=_gh_worker,
+                        name=f"gh-orch-{trace_id}",
+                        daemon=True,
+                    )
+                    worker_thread.start()
+
+                    heartbeat_interval = 4.0
+                    gh_overall_deadline = time.perf_counter() + max(
+                        240.0, settings.llm_timeout_seconds + 180.0
+                    )
+                    pending_evt_task: asyncio.Task[tuple[str, Any]] | None = None
+                    try:
+                        while True:
+                            if not _is_active_stream(conversation_id, trace_id):
+                                termination_reason = "cancelled"
+                                stop_event.set()
+                                break
+                            if request is not None and await request.is_disconnected():
+                                termination_reason = "disconnected"
+                                stop_event.set()
+                                break
+                            now = time.perf_counter()
+                            if now > gh_overall_deadline:
+                                stop_event.set()
+                                raise TimeoutError(
+                                    f"GitHub repository stream exceeded overall deadline for {effective_model}"
+                                )
+                            if pending_evt_task is None:
+                                pending_evt_task = asyncio.create_task(evt_queue.get())
+                            wait_slice = min(
+                                heartbeat_interval, max(0.1, gh_overall_deadline - now)
+                            )
+                            done, _ = await asyncio.wait({pending_evt_task}, timeout=wait_slice)
+                            if not done:
+                                yield ": keep-alive\n\n"
+                                continue
+
+                            item_kind, item_payload = pending_evt_task.result()
+                            pending_evt_task = None
+                            if item_kind == "end":
+                                break
+                            if item_kind == "err":
+                                raise item_payload
+
+                            evt = item_payload
+                            evt_type = evt.get("type")
+                            if evt_type == "status":
+                                yield (
+                                    f"event: status\n"
+                                    f"data: {json.dumps({'stage': evt.get('stage'), 'detail': evt.get('detail')})}\n\n"
+                                )
+                            elif evt_type == "repo_select":
+                                yield (
+                                    f"event: repo_select\n"
+                                    f"data: {json.dumps({'candidates': evt.get('candidates', []), 'message': evt.get('message', '')})}\n\n"
+                                )
+                            elif evt_type == "meta":
+                                yield (
+                                    f"event: repo_meta\n"
+                                    f"data: {json.dumps({'repository': evt.get('repository'), 'branch': evt.get('branch'), 'commit_sha': evt.get('commit_sha')})}\n\n"
+                                )
+                            elif evt_type == "token":
+                                chunk = evt.get("chunk", "")
+                                if not chunk:
+                                    continue
+                                if ttft is None:
+                                    ttft = time.perf_counter() - t0
+                                    logger.info(
+                                        "[TRACE: %s] First GitHub token rendered at TTFT=%.3fs",
+                                        trace_id,
+                                        ttft,
+                                    )
+                                chunks.append(chunk)
+                                token_count += 1
+                                yield f"event: token\ndata: {json.dumps({'chunk': chunk})}\n\n"
+                    finally:
+                        stop_event.set()
+                        if pending_evt_task is not None and not pending_evt_task.done():
+                            pending_evt_task.cancel()
+                            try:
+                                await pending_evt_task
+                            except (asyncio.CancelledError, Exception):
+                                pass
+                        worker_thread.join(timeout=1.0)
             else:
                 yield f"event: status\ndata: {json.dumps(resolved_plan.initial_status)}\n\n"
                 chat_payload = [{"role": "system", "content": system_prompt}] + trimmed_history
@@ -2767,15 +3007,15 @@ def _create_streaming_response(
             t_db0 = time.perf_counter()
             session_factory = get_session_factory()
             with session_factory() as gen_db:
-                if target_message_id:
-                    msg_rec = gen_db.query(MessageRecord).filter_by(id=target_message_id).first()
+                if linked_message_id:
+                    msg_rec = gen_db.query(MessageRecord).filter_by(id=linked_message_id).first()
                     if msg_rec:
                         msg_rec.content = full_text
                         msg_rec.feedback = None
                         saved_msg_id = msg_rec.id
                         saved_created_at = msg_rec.created_at.isoformat()
                     else:
-                        saved_msg_id = target_message_id
+                        saved_msg_id = linked_message_id
                         saved_created_at = datetime.now(UTC).isoformat()
                 else:
                     asst_msg = MessageRecord(
@@ -2884,9 +3124,9 @@ def _create_streaming_response(
                 try:
                     session_factory = get_session_factory()
                     with session_factory() as gen_db:
-                        if target_message_id:
+                        if linked_message_id:
                             msg_rec = (
-                                gen_db.query(MessageRecord).filter_by(id=target_message_id).first()
+                                gen_db.query(MessageRecord).filter_by(id=linked_message_id).first()
                             )
                             if msg_rec:
                                 msg_rec.content = partial_text

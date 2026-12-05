@@ -244,6 +244,7 @@ class NemotronClient:
         *,
         json_format: bool = True,
         temperature: float | None = None,
+        max_tokens: int = 2048,
         enable_thinking: bool = True,
     ) -> str:
         self.validate_config()
@@ -256,6 +257,7 @@ class NemotronClient:
                 stream=False,
                 json_format=json_format,
                 temperature=temperature,
+                max_tokens=max_tokens,
                 enable_thinking=enable_thinking,
             )
             body_bytes = json.dumps(payload).encode("utf-8")
@@ -308,6 +310,7 @@ class NemotronClient:
                 stream=False,
                 json_format=json_format,
                 temperature=temperature,
+                max_tokens=max_tokens,
                 enable_thinking=enable_thinking,
             )
 

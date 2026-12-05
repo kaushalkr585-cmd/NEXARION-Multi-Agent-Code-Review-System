@@ -94,6 +94,79 @@ export interface FeedbackStats {
 }
 
 
+export type InspectionJobStatus =
+  | "PENDING"
+  | "RUNNING"
+  | "COMPLETED"
+  | "PARTIAL"
+  | "FAILED"
+  | "CANCELLED";
+
+export interface InspectionStageState {
+  status: "PENDING" | "RUNNING" | "COMPLETED" | "PARTIAL" | "FAILED" | string;
+  started_at?: string | null;
+  completed_at?: string | null;
+  duration_ms?: number | null;
+  retry_count?: number;
+  error_type?: string | null;
+  error_message?: string | null;
+}
+
+export interface InspectionReportSection {
+  key: string;
+  title: string;
+  status: "PENDING" | "RUNNING" | "COMPLETED" | "FAILED" | string;
+  content?: string;
+  duration_ms?: number | null;
+  retry_count?: number;
+  model?: string | null;
+  error_type?: string | null;
+  error_message?: string | null;
+}
+
+export interface InspectionJob {
+  id: string;
+  conversation_id: string;
+  message_id?: string | null;
+  user_id?: string | null;
+  repository: string;
+  owner: string;
+  repo: string;
+  branch: string;
+  commit_sha?: string | null;
+  prompt: string;
+  provider: string;
+  model_name: string;
+  chat_mode: ChatMode;
+  status: InspectionJobStatus;
+  current_stage: string;
+  last_completed_checkpoint: string;
+  cancel_requested: boolean;
+  metrics: {
+    discovered: number;
+    retrieved: number;
+    inspected: number;
+    analysed: number;
+    failed_files: number;
+    completed_agents: string[];
+    failed_agents?: Array<{ agent: string; error_type?: string; error_message?: string }>;
+    total_report_sections: number;
+    completed_report_sections: number;
+    failed_report_sections?: number;
+    current_section?: string | null;
+    stage_timings_ms?: Record<string, number>;
+  };
+  stage_states?: Record<string, InspectionStageState>;
+  report_sections?: InspectionReportSection[];
+  final_report?: string;
+  error_code?: string | null;
+  error_message?: string | null;
+  started_at?: string | null;
+  completed_at?: string | null;
+  created_at?: string | null;
+  updated_at?: string | null;
+}
+
 export interface Message {
   id: string;
   clientKey?: string;
@@ -110,6 +183,8 @@ export interface Message {
     branch: string;
     commit_sha?: string | null;
   };
+  inspectionJob?: InspectionJob;
+  connectionLost?: boolean;
   created_at: string;
 }
 

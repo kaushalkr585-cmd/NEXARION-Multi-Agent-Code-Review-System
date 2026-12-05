@@ -15,6 +15,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from code_review.config import get_settings
 from code_review.db.database import get_engine, init_database
 from code_review.db.init_db import seed_database
+from code_review.github.inspection_jobs import recover_orphaned_inspection_jobs
 from code_review.observability import get_performance_monitor
 from code_review.web.routes import (
     agent_routes,
@@ -22,6 +23,7 @@ from code_review.web.routes import (
     conversation_routes,
     feedback_routes,
     github_routes,
+    inspection_routes,
     overview_routes,
     pr_routes,
     provider_routes,
@@ -40,6 +42,9 @@ async def lifespan(app: FastAPI):
         engine = get_engine()
         with Session(engine) as session:
             seed_database(session)
+        recovered_jobs = recover_orphaned_inspection_jobs()
+        if recovered_jobs:
+            logger.info("Recovered %d interrupted inspection job(s) as resumable.", recovered_jobs)
         logger.info("NEXARION startup completed.")
     except Exception as exc:
         logger.error("Startup database initialization error: %s", exc)
@@ -89,6 +94,7 @@ def create_app() -> FastAPI:
     app.include_router(agent_routes.router, prefix="/api")
     app.include_router(provider_routes.router, prefix="/api")
     app.include_router(github_routes.router, prefix="/api")
+    app.include_router(inspection_routes.router, prefix="/api")
     app.include_router(user_routes.router, prefix="/api/user")
     app.include_router(user_routes.router, prefix="/api/users")
 

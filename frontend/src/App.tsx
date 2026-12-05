@@ -9,6 +9,7 @@ import type {
   GenerationType,
   GitHubRepo,
   GitHubStatus,
+  InspectionJob,
   Message,
   NavView,
   OverviewMetrics,
@@ -25,6 +26,7 @@ import {
   conversationApi,
   feedbackApi,
   githubApi,
+  inspectionApi,
   overviewApi,
   prApi,
   providerApi,
@@ -201,6 +203,221 @@ export const App: React.FC = () => {
   const [liveStatusDetail, setLiveStatusDetail] = useState<string | null>(null);
   const lastGitHubPromptRef = useRef<string>("");
   const conversationModesRef = useRef<Map<string, ChatMode>>(new Map());
+  const inspectionStreamControllersRef = useRef<Map<string, AbortController>>(new Map());
+
+  const applyInspectionJobToState = useCallback(
+    (job: InspectionJob, options?: { connectionLost?: boolean; targetConvId?: string }) => {
+      const targetConv = options?.targetConvId || job.conversation_id;
+      const isTerminal =
+        job.status === "COMPLETED" ||
+        job.status === "PARTIAL" ||
+        job.status === "FAILED" ||
+        job.status === "CANCELLED";
+
+      setActiveConversation((prev) => {
+        if (!prev || prev.id !== targetConv) return prev;
+        const msgs = prev.messages || [];
+        let matched = false;
+        const nextMsgs = msgs.map((m, idx) => {
+          const isMatch =
+            (job.message_id && m.id === job.message_id) ||
+            m.inspectionJob?.id === job.id ||
+            (m.role === "assistant" && idx === msgs.length - 1 && m.status === "streaming");
+          if (!isMatch) return m;
+          matched = true;
+          const nextContent =
+            job.final_report && job.final_report.length >= (m.content || "").length
+              ? job.final_report
+              : m.content;
+          const nextStatus: Message["status"] = isTerminal
+            ? job.status === "FAILED" && !(nextContent || "").trim()
+              ? "error"
+              : "sent"
+            : "streaming";
+          return {
+            ...m,
+            id: job.message_id && m.id.startsWith("temp-") ? job.message_id : m.id,
+            content: nextContent,
+            status: nextStatus,
+            error:
+              job.status === "FAILED" && !(nextContent || "").trim()
+                ? job.error_message || "Repository inspection failed."
+                : undefined,
+            inspectionJob: job,
+            connectionLost: options?.connectionLost ?? false,
+            repoMeta: {
+              repository: job.repository,
+              branch: job.branch,
+              commit_sha: job.commit_sha || null,
+            },
+          };
+        });
+        if (!matched) {
+          nextMsgs.push({
+            id: job.message_id || `job-${job.id}`,
+            conversation_id: targetConv,
+            role: "assistant",
+            content: job.final_report || "",
+            status: isTerminal ? "sent" : "streaming",
+            inspectionJob: job,
+            connectionLost: options?.connectionLost ?? false,
+            repoMeta: {
+              repository: job.repository,
+              branch: job.branch,
+              commit_sha: job.commit_sha || null,
+            },
+            created_at: job.created_at || new Date().toISOString(),
+          });
+        }
+        return { ...prev, messages: nextMsgs };
+      });
+    },
+    []
+  );
+
+  const tailInspectionJob = useCallback(
+    async (jobId: string, convId: string, afterSeq = 0) => {
+      const prevCtrl = inspectionStreamControllersRef.current.get(jobId);
+      if (prevCtrl) prevCtrl.abort();
+      const ctrl = new AbortController();
+      inspectionStreamControllersRef.current.set(jobId, ctrl);
+      let cursor = afterSeq;
+
+      for (let attempt = 0; attempt < 3; attempt++) {
+        if (ctrl.signal.aborted) break;
+        let finishedCleanly = false;
+        let lastKnownStatus: string | undefined;
+        await inspectionApi
+          .streamJobEvents(jobId, cursor, {
+            signal: ctrl.signal,
+            onInspectionJob: ({ job, seq }) => {
+              if (typeof seq === "number" && seq > cursor) cursor = seq;
+              lastKnownStatus = job.status;
+              applyInspectionJobToState(job, { connectionLost: false, targetConvId: convId });
+              if (
+                job.status === "COMPLETED" ||
+                job.status === "PARTIAL" ||
+                job.status === "FAILED" ||
+                job.status === "CANCELLED"
+              ) {
+                finishedCleanly = true;
+                setLiveStatusDetail(null);
+                setIsSendingMessage(false);
+                setGenerationState(job.status === "FAILED" ? "error" : "completed");
+                setWaveState("idle");
+              }
+            },
+            onHeartbeat: ({ last_seq }) => {
+              if (typeof last_seq === "number" && last_seq > cursor) cursor = last_seq;
+            },
+            onError: () => {
+              // Fall through to snapshot fetch + retry
+            },
+          })
+          .catch(() => {});
+
+        if (finishedCleanly || ctrl.signal.aborted) break;
+
+        try {
+          const snap = await inspectionApi.getJob(jobId);
+          lastKnownStatus = snap.job.status;
+          applyInspectionJobToState(snap.job, {
+            connectionLost:
+              snap.job.status === "PENDING" || snap.job.status === "RUNNING",
+            targetConvId: convId,
+          });
+          if (
+            snap.job.status === "COMPLETED" ||
+            snap.job.status === "PARTIAL" ||
+            snap.job.status === "FAILED" ||
+            snap.job.status === "CANCELLED"
+          ) {
+            setLiveStatusDetail(null);
+            setIsSendingMessage(false);
+            setGenerationState(snap.job.status === "FAILED" ? "error" : "completed");
+            setWaveState("idle");
+            break;
+          }
+        } catch {
+          break;
+        }
+
+        if (lastKnownStatus === "PENDING" || lastKnownStatus === "RUNNING") {
+          await new Promise((r) => setTimeout(r, 1500 * (attempt + 1)));
+        } else {
+          break;
+        }
+      }
+
+      if (inspectionStreamControllersRef.current.get(jobId) === ctrl) {
+        inspectionStreamControllersRef.current.delete(jobId);
+      }
+    },
+    [applyInspectionJobToState]
+  );
+
+  const handleResumeInspectionJob = useCallback(
+    async (jobId: string) => {
+      try {
+        const res = await inspectionApi.resumeJob(jobId);
+        applyInspectionJobToState(res.job, { connectionLost: false });
+        setIsSendingMessage(true);
+        setGenerationState("reviewing");
+        void tailInspectionJob(jobId, res.job.conversation_id, 0);
+      } catch (err) {
+        console.warn("Failed to resume inspection job:", err);
+      }
+    },
+    [applyInspectionJobToState, tailInspectionJob]
+  );
+
+  const handleRetryFailedInspectionJob = useCallback(
+    async (jobId: string) => {
+      try {
+        const res = await inspectionApi.retryFailed(jobId);
+        applyInspectionJobToState(res.job, { connectionLost: false });
+        setIsSendingMessage(true);
+        setGenerationState("reviewing");
+        void tailInspectionJob(jobId, res.job.conversation_id, 0);
+      } catch (err) {
+        console.warn("Failed to retry inspection stage:", err);
+      }
+    },
+    [applyInspectionJobToState, tailInspectionJob]
+  );
+
+  const handleCancelInspectionJob = useCallback(
+    async (jobId: string) => {
+      const ctrl = inspectionStreamControllersRef.current.get(jobId);
+      if (ctrl) ctrl.abort();
+      try {
+        const res = await inspectionApi.cancelJob(jobId);
+        applyInspectionJobToState(res.job, { connectionLost: false });
+        setLiveStatusDetail(null);
+        setIsSendingMessage(false);
+        setGenerationState("cancelled");
+        setWaveState("idle");
+      } catch (err) {
+        console.warn("Failed to cancel inspection job:", err);
+      }
+    },
+    [applyInspectionJobToState]
+  );
+
+  const handleReconnectInspectionJob = useCallback(
+    async (jobId: string) => {
+      try {
+        const res = await inspectionApi.getJob(jobId);
+        applyInspectionJobToState(res.job, { connectionLost: false });
+        if (res.job.status === "PENDING" || res.job.status === "RUNNING") {
+          void tailInspectionJob(jobId, res.job.conversation_id, 0);
+        }
+      } catch (err) {
+        console.warn("Failed to reconnect inspection job:", err);
+      }
+    },
+    [applyInspectionJobToState, tailInspectionJob]
+  );
 
   useEffect(() => {
     const handleGlobalKeyDown = (e: KeyboardEvent) => {
@@ -689,6 +906,21 @@ export const App: React.FC = () => {
           } else {
             setActiveConversation({ ...conv, mode: convMode });
           }
+
+          inspectionApi
+            .listConversationJobs(requestedId)
+            .then(({ jobs }) => {
+              if (!isCurrent || activeConvIdRef.current !== requestedId || !jobs.length) return;
+              for (const j of jobs) {
+                applyInspectionJobToState(j, { targetConvId: requestedId });
+                if (j.status === "PENDING" || j.status === "RUNNING") {
+                  setIsSendingMessage(true);
+                  setGenerationState("reviewing");
+                  void tailInspectionJob(j.id, requestedId, 0);
+                }
+              }
+            })
+            .catch(() => {});
         }
       })
       .catch((err) => {
@@ -848,6 +1080,8 @@ export const App: React.FC = () => {
 
     const abortController = new AbortController();
     activeStreamControllersRef.current.set(streamKey, abortController);
+    const activeJobHolder: { current: { job: InspectionJob; seq: number } | null } = { current: null };
+    let reconnectingToJob = false;
     const targetProvider = provider || providerStatus?.active_provider;
     const effectiveModel =
       model && !["llm", "nvidia", "ollama", "default", "none"].includes(model.trim().toLowerCase())
@@ -900,6 +1134,16 @@ export const App: React.FC = () => {
                   m.id === asstTempId ? { ...m, repoMeta: meta } : m
                 ),
               };
+            });
+          },
+          onInspectionJob: ({ job, seq }) => {
+            activeJobHolder.current = {
+              job,
+              seq: Math.max(activeJobHolder.current?.seq ?? 0, seq ?? 0),
+            };
+            applyInspectionJobToState(job, {
+              connectionLost: false,
+              targetConvId: streamConversationId || targetConvId || streamKey,
             });
           },
           onRepoSelect: (evt) => {
@@ -1117,6 +1361,23 @@ export const App: React.FC = () => {
             });
           },
           onError: (err) => {
+            const curJob = activeJobHolder.current;
+            if (
+              curJob &&
+              (curJob.job.status === "PENDING" || curJob.job.status === "RUNNING")
+            ) {
+              reconnectingToJob = true;
+              applyInspectionJobToState(curJob.job, {
+                connectionLost: true,
+                targetConvId: streamConversationId || targetConvId || streamKey,
+              });
+              void tailInspectionJob(
+                curJob.job.id,
+                streamConversationId || targetConvId || curJob.job.conversation_id,
+                curJob.seq
+              );
+              return;
+            }
             setLiveStatusDetail(null);
             streamedContentRef.current.delete(streamConversationId || targetConvId || streamKey);
             streamingMessageIdsRef.current.delete(streamConversationId || targetConvId || streamKey);
@@ -1197,6 +1458,21 @@ export const App: React.FC = () => {
             ),
           };
         });
+      } else if (
+        activeJobHolder.current &&
+        (activeJobHolder.current.job.status === "PENDING" || activeJobHolder.current.job.status === "RUNNING")
+      ) {
+        const curJob = activeJobHolder.current;
+        reconnectingToJob = true;
+        applyInspectionJobToState(curJob.job, {
+          connectionLost: true,
+          targetConvId: streamConversationId || targetConvId || streamKey,
+        });
+        void tailInspectionJob(
+          curJob.job.id,
+          streamConversationId || targetConvId || curJob.job.conversation_id,
+          curJob.seq
+        );
       } else {
         if (activeConvIdRef.current === (streamConversationId || targetConvId || undefined)) {
           setGenerationState("error");
@@ -1257,7 +1533,9 @@ export const App: React.FC = () => {
       streamingMessageIdsRef.current.delete(streamKey);
       if (streamConversationId) streamingMessageIdsRef.current.delete(streamConversationId);
       if (activeConvIdRef.current === (streamConversationId || targetConvId || undefined)) {
-        setIsSendingMessage(false);
+        if (!reconnectingToJob) {
+          setIsSendingMessage(false);
+        }
         setLiveStatusDetail(null);
       }
     }
@@ -1270,6 +1548,17 @@ export const App: React.FC = () => {
     if (msgIndex === -1) return;
 
     const targetMsg = activeConversation.messages![msgIndex];
+
+    if (
+      targetMsg.role === "assistant" &&
+      targetMsg.inspectionJob &&
+      (targetMsg.inspectionJob.status === "PARTIAL" ||
+        targetMsg.inspectionJob.status === "FAILED" ||
+        targetMsg.inspectionJob.status === "CANCELLED")
+    ) {
+      await handleRetryFailedInspectionJob(targetMsg.inspectionJob.id);
+      return;
+    }
 
     if (targetMsg.role === "assistant") {
       // Regenerate the assistant reply for the conversation context without duplicating user messages
@@ -2530,6 +2819,10 @@ export const App: React.FC = () => {
                   }
                 }}
                 onOpenGitHubSettings={() => handleSelectView("settings")}
+                onResumeInspectionJob={handleResumeInspectionJob}
+                onRetryFailedInspectionJob={handleRetryFailedInspectionJob}
+                onCancelInspectionJob={handleCancelInspectionJob}
+                onReconnectInspectionJob={handleReconnectInspectionJob}
                 onSelectRepoCandidate={async (repo: GitHubRepo) => {
                   if (activeConversationId) {
                     try {

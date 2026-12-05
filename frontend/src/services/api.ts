@@ -11,6 +11,7 @@ import type {
   GitHubPullRequest,
   GitHubRepo,
   GitHubStatus,
+  InspectionJob,
   Message,
   OverviewMetrics,
   PullRequest,
@@ -199,6 +200,8 @@ export async function readSSEStream(
     onStatus?: (evt: { stage: string; detail: string }) => void;
     onRepoSelect?: (evt: { candidates: GitHubRepo[]; message: string }) => void;
     onRepoMeta?: (evt: { repository: string; branch: string; commit_sha?: string | null }) => void;
+    onInspectionJob?: (evt: { job: InspectionJob; deduplicated?: boolean; seq?: number }) => void;
+    onHeartbeat?: (evt: { job_id?: string; status?: string; seq?: number; last_seq?: number }) => void;
     onToken?: (token: string) => void;
     onDone?: (data: {
       conversation_id: string;
@@ -279,6 +282,34 @@ export async function readSSEStream(
         callbacks.onRepoSelect(parsed);
       } else if (eventType === "repo_meta" && callbacks.onRepoMeta) {
         callbacks.onRepoMeta(parsed);
+      } else if (eventType === "inspection_job" && callbacks.onInspectionJob) {
+        callbacks.onInspectionJob(parsed);
+      } else if (
+        (eventType === "stage_update" ||
+          eventType === "section_update" ||
+          eventType === "snapshot" ||
+          eventType === "job_created" ||
+          eventType === "job_resumed" ||
+          eventType === "job_cancelled" ||
+          eventType === "job_interrupted" ||
+          eventType === "job_completed" ||
+          eventType === "job_partial" ||
+          eventType === "job_failed") &&
+        parsed?.job &&
+        callbacks.onInspectionJob
+      ) {
+        callbacks.onInspectionJob(parsed);
+        if (
+          eventType === "job_completed" ||
+          eventType === "job_partial" ||
+          eventType === "job_failed" ||
+          eventType === "job_cancelled" ||
+          eventType === "snapshot"
+        ) {
+          sawTerminalEvent = true;
+        }
+      } else if (eventType === "heartbeat" && callbacks.onHeartbeat) {
+        callbacks.onHeartbeat(parsed);
       } else if (eventType === "token" && callbacks.onToken) {
         if (typeof parsed.chunk === "string" && parsed.chunk.length > 0) {
           callbacks.onToken(parsed.chunk);
@@ -590,6 +621,8 @@ export const conversationApi = {
       onStatus?: (evt: { stage: string; detail: string }) => void;
       onRepoSelect?: (evt: { candidates: GitHubRepo[]; message: string }) => void;
       onRepoMeta?: (evt: { repository: string; branch: string; commit_sha?: string | null }) => void;
+      onInspectionJob?: (evt: { job: InspectionJob; deduplicated?: boolean; seq?: number }) => void;
+      onHeartbeat?: (evt: { job_id?: string; status?: string; seq?: number; last_seq?: number }) => void;
       onToken?: (token: string) => void;
       onDone?: (data: {
         conversation_id: string;
@@ -688,6 +721,8 @@ export const conversationApi = {
       onStatus?: (evt: { stage: string; detail: string }) => void;
       onRepoSelect?: (evt: { candidates: GitHubRepo[]; message: string }) => void;
       onRepoMeta?: (evt: { repository: string; branch: string; commit_sha?: string | null }) => void;
+      onInspectionJob?: (evt: { job: InspectionJob; deduplicated?: boolean; seq?: number }) => void;
+      onHeartbeat?: (evt: { job_id?: string; status?: string; seq?: number; last_seq?: number }) => void;
       onToken?: (token: string) => void;
       onDone?: (data: {
         conversation_id: string;
@@ -800,6 +835,8 @@ export const conversationApi = {
       onStatus?: (evt: { stage: string; detail: string }) => void;
       onRepoSelect?: (evt: { candidates: GitHubRepo[]; message: string }) => void;
       onRepoMeta?: (evt: { repository: string; branch: string; commit_sha?: string | null }) => void;
+      onInspectionJob?: (evt: { job: InspectionJob; deduplicated?: boolean; seq?: number }) => void;
+      onHeartbeat?: (evt: { job_id?: string; status?: string; seq?: number; last_seq?: number }) => void;
       onToken?: (token: string) => void;
       onDone?: (data: {
         conversation_id: string;
@@ -1387,6 +1424,93 @@ export const feedbackApi = {
     return request<FeedbackItem>(`/api/admin/feedback/${id}/status`, {
       method: "PATCH",
       body: JSON.stringify({ status }),
+    });
+  },
+};
+
+export const inspectionApi = {
+  async createJob(payload: {
+    conversation_id: string;
+    repository?: string;
+    owner?: string;
+    repo?: string;
+    branch?: string;
+    prompt?: string;
+    mode?: ChatMode;
+    provider?: string;
+    model?: string;
+    message_id?: string;
+  }): Promise<{ job: InspectionJob; deduplicated: boolean }> {
+    return request<{ job: InspectionJob; deduplicated: boolean }>("/api/inspections/jobs", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async getJob(jobId: string): Promise<{ job: InspectionJob }> {
+    return request<{ job: InspectionJob }>(`/api/inspections/jobs/${jobId}`);
+  },
+
+  async listConversationJobs(conversationId: string): Promise<{ jobs: InspectionJob[] }> {
+    return request<{ jobs: InspectionJob[] }>(`/api/inspections/conversations/${conversationId}/jobs`);
+  },
+
+  async resumeJob(jobId: string): Promise<{ job: InspectionJob }> {
+    return request<{ job: InspectionJob }>(`/api/inspections/jobs/${jobId}/resume`, {
+      method: "POST",
+    });
+  },
+
+  async retryFailed(jobId: string): Promise<{ job: InspectionJob }> {
+    return request<{ job: InspectionJob }>(`/api/inspections/jobs/${jobId}/retry-failed`, {
+      method: "POST",
+    });
+  },
+
+  async cancelJob(jobId: string): Promise<{ job: InspectionJob }> {
+    return request<{ job: InspectionJob }>(`/api/inspections/jobs/${jobId}/cancel`, {
+      method: "POST",
+    });
+  },
+
+  async streamJobEvents(
+    jobId: string,
+    afterSeq: number,
+    callbacks: {
+      onInspectionJob?: (evt: { job: InspectionJob; seq?: number }) => void;
+      onHeartbeat?: (evt: { job_id?: string; status?: string; last_seq?: number }) => void;
+      onError?: (err: StreamError) => void;
+      signal?: AbortSignal;
+      idleTimeoutMs?: number;
+    }
+  ): Promise<void> {
+    const token = getToken();
+    const headers: Record<string, string> = {};
+    if (token) {
+      headers["Authorization"] = `Bearer ${token}`;
+    }
+    const response = await fetch(
+      `/api/inspections/jobs/${jobId}/events?after_seq=${Math.max(0, afterSeq)}`,
+      {
+        method: "GET",
+        headers,
+        signal: callbacks.signal,
+      }
+    );
+    if (!response.ok) {
+      callbacks.onError?.({
+        error_code: "HTTP_ERROR",
+        user_message: `Failed to reconnect to inspection stream (${response.status}).`,
+        retryable: response.status >= 500,
+      });
+      return;
+    }
+    await readSSEStream(response, {
+      onInspectionJob: callbacks.onInspectionJob,
+      onHeartbeat: callbacks.onHeartbeat,
+      onError: callbacks.onError,
+      signal: callbacks.signal,
+      idleTimeoutMs: callbacks.idleTimeoutMs ?? 45000,
     });
   },
 };
