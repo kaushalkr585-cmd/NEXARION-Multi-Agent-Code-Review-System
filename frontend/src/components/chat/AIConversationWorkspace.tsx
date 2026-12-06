@@ -1008,7 +1008,7 @@ export const AIConversationWorkspace: React.FC<AIConversationWorkspaceProps> = R
           <div
             ref={scrollContainerRef}
             onScroll={handleScroll}
-            className={`nx-chat-scroll-container flex-1 min-h-0 min-w-0 overflow-y-auto overscroll-y-contain overscroll-contain ${CHAT_HORIZONTAL_PADDING_CLASS} py-3.5 sm:py-6`}
+            className={`nx-chat-scroll-container flex-1 min-h-0 min-w-0 overflow-y-auto overflow-x-hidden overscroll-y-contain overscroll-contain ${CHAT_HORIZONTAL_PADDING_CLASS} py-3.5 sm:py-6`}
           >
             <div ref={messagesContentRef} className={`${CHAT_COLUMN_CONTAINER_CLASS} space-y-5 sm:space-y-6`}>
               {messages.map((msg, idx) => {
