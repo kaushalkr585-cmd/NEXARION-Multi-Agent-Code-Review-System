@@ -53,3 +53,18 @@ test("Issue: Assistant avatars and generating response state display new logo", 
   );
   assert.ok(!indicatorContent.includes('>NX<'), "AdaptiveStatusIndicator must replace text 'NX' with LogoIcon");
 });
+
+test("Welcome screen renders Nexarion LogoIcon instead of generic ChatIcon without decorative box", () => {
+  const workspacePath = path.resolve(__dirname, "AIConversationWorkspace.tsx");
+  const workspaceContent = fs.readFileSync(workspacePath, "utf-8");
+
+  assert.ok(
+    !workspaceContent.includes("<ChatIcon"),
+    "AIConversationWorkspace must not render generic ChatIcon on the welcome screen"
+  );
+  assert.ok(
+    workspaceContent.includes('data-testid="welcome-brand-logo"') &&
+      workspaceContent.includes('<LogoIcon className="w-11 h-11 sm:w-14 sm:h-14 object-contain" />'),
+    "Welcome screen must render centered responsive LogoIcon with object-contain and balanced spacing"
+  );
+});

@@ -17,7 +17,6 @@ import {
   AgentIcon,
   ArrowUpIcon,
   BackIcon,
-  ChatIcon,
   CloseIcon,
   CodeIcon,
   CopyIcon,
@@ -1013,8 +1012,11 @@ export const AIConversationWorkspace: React.FC<AIConversationWorkspaceProps> = R
           </div>
         ) : messages.length === 0 && !isSending ? (
           <div className="flex-1 min-h-0 overflow-y-auto overscroll-y-contain flex flex-col items-center justify-center text-center max-w-xl mx-auto py-3 sm:py-6 px-3.5 sm:px-4 animate-fade-in w-full select-none">
-            <div className="w-11 h-11 sm:w-14 sm:h-14 shrink-0 rounded-2xl bg-white/5 border border-white/15 flex items-center justify-center mb-3 sm:mb-5 shadow-lg shadow-black/40">
-              <ChatIcon className="w-5 h-5 sm:w-7 sm:h-7 text-white" />
+            <div
+              data-testid="welcome-brand-logo"
+              className="flex items-center justify-center shrink-0 mb-3 sm:mb-4"
+            >
+              <LogoIcon className="w-11 h-11 sm:w-14 sm:h-14 object-contain" />
             </div>
 
             <h2
