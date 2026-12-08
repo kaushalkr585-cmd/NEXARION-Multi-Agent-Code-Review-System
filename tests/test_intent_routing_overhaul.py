@@ -293,3 +293,158 @@ def test_nemotron_system_prompt_includes_intent_restraint_policy():
     assert "INTENT INTERPRETATION & INTEGRATION RESTRAINT POLICY:" in prompt
     assert "Connected integrations are available capabilities, not mandatory actions." in prompt
     assert "Never fabricate tool execution or claim to have inspected files or repositories" in prompt
+    assert "Never trigger creator-identity canned replies or dismiss technical questions" in prompt
+    assert "Verified Architecture & Capability Honesty:" in prompt
+
+
+@pytest.mark.parametrize(
+    "prompt,expected_semantic,expected_route,expect_turn_guidance_phrase",
+    [
+        # 1. "How LangChain helps to develop you?" & informal variant from bug report
+        (
+            "how langchain helps to develop you ??",
+            SemanticIntent.KNOWLEDGE_QUESTION,
+            UserIntent.GENERAL_CODING,
+            "Do NOT reject the question with a creator attribution",
+        ),
+        (
+            "How LangChain helps to develop you?",
+            SemanticIntent.KNOWLEDGE_QUESTION,
+            UserIntent.GENERAL_CODING,
+            "Do NOT reject the question with a creator attribution",
+        ),
+        # 2. "Who developed you?" -> genuine creator identity ask (no framework dismissal guidance)
+        (
+            "Who developed you?",
+            SemanticIntent.GENERAL_CONVERSATION,
+            UserIntent.CASUAL_CHAT,
+            None,
+        ),
+        # 3. "How were you built?" / stack question
+        (
+            "How were you built?",
+            SemanticIntent.KNOWLEDGE_QUESTION,
+            UserIntent.GENERAL_CODING,
+            "Nexarion's verified technical stack/architecture",
+        ),
+        (
+            "what technologies were used to develop you?",
+            SemanticIntent.KNOWLEDGE_QUESTION,
+            UserIntent.GENERAL_CODING,
+            "Nexarion's verified technical stack/architecture",
+        ),
+        # 4. "Can LangChain improve your capabilities?" / "can langchain make you smarter?"
+        (
+            "Can LangChain improve your capabilities?",
+            SemanticIntent.KNOWLEDGE_QUESTION,
+            UserIntent.GENERAL_CODING,
+            "frameworks enhance workflows and integrations",
+        ),
+        (
+            "can langchain make you smarter?",
+            SemanticIntent.KNOWLEDGE_QUESTION,
+            UserIntent.GENERAL_CODING,
+            "frameworks enhance workflows and integrations",
+        ),
+        # 5. "How can I improve your architecture?" / "how do I make you better?"
+        (
+            "How can I improve your architecture?",
+            SemanticIntent.PROJECT_DISCUSSION,
+            UserIntent.GENERAL_CODING,
+            None,
+        ),
+        (
+            "how do I make you better?",
+            SemanticIntent.PROJECT_DISCUSSION,
+            UserIntent.GENERAL_CODING,
+            None,
+        ),
+        # 6. "What model are you running?"
+        (
+            "What model are you running?",
+            SemanticIntent.KNOWLEDGE_QUESTION,
+            UserIntent.GENERAL_CODING,
+            None,
+        ),
+        # 7. "Can you explain your multi-agent system?"
+        (
+            "Can you explain your multi-agent system?",
+            SemanticIntent.KNOWLEDGE_QUESTION,
+            UserIntent.GENERAL_CODING,
+            None,
+        ),
+        # 8. "Can you modify your own code?"
+        (
+            "Can you modify your own code?",
+            SemanticIntent.PROJECT_DISCUSSION,
+            UserIntent.GENERAL_CODING,
+            "do not autonomously modify or redeploy your own live production codebase",
+        ),
+    ],
+)
+def test_semantic_understanding_and_no_identity_override(
+    prompt, expected_semantic, expected_route, expect_turn_guidance_phrase
+):
+    for mode in ("normal", "github"):
+        res = IntentClassifier.analyze(
+            prompt,
+            mode=mode,
+            explicit_repo="kaushalkr585-cmd/Nexarion" if mode == "github" else None,
+            has_locked_repo=(mode == "github"),
+            known_repo_names=["kaushalkr585-cmd/Nexarion", "kaushalkr585-cmd/langchain"],
+        )
+        check = ToolRequirementValidator.validate(res)
+        assert res.semantic_intent == expected_semantic, (
+            f"Prompt {prompt!r} in mode={mode} got {res.semantic_intent}, expected {expected_semantic}"
+        )
+        assert res.route_intent == expected_route
+        assert res.requires_external_tools is False
+        assert check.approved is False
+
+    sys_prompt = _build_system_prompt(user_query=prompt)
+    if expect_turn_guidance_phrase:
+        assert "TURN-SPECIFIC SEMANTIC GUIDANCE:" in sys_prompt
+        assert expect_turn_guidance_phrase in sys_prompt
+    else:
+        assert "TURN-SPECIFIC SEMANTIC GUIDANCE:" not in sys_prompt
+
+    # Only genuine model questions disclose underlying runtime model breakdown
+    if "model" in prompt.lower():
+        assert "Underlying Model (EXPLICIT USER ASK ONLY):" in sys_prompt
+    else:
+        assert "Strict Internal LLM & Architecture Privacy:" in sys_prompt
+
+
+def test_langchain_question_streams_without_github_or_duplicate_responses():
+    user, headers = _create_connected_user()
+    fake_llm = MagicMock()
+    captured_messages = []
+
+    def _capture_stream(msgs):
+        captured_messages.append(msgs)
+        yield "LangChain helps developers build AI assistants with tool calling, retrieval, and orchestration."
+
+    fake_llm.stream_chat.side_effect = _capture_stream
+
+    with (
+        patch("code_review.web.routes.conversation_routes.get_llm_client", return_value=fake_llm),
+        patch("code_review.github.chat_orchestrator.GitHubService") as mock_gh,
+    ):
+        resp = client.post(
+            "/api/conversations/stream",
+            json={
+                "initial_message": "how langchain helps to develop you ??",
+                "mode": "github",
+                "client_request_id": f"sem-{uuid.uuid4().hex}",
+            },
+            headers=headers,
+        )
+        assert resp.status_code == 200
+        mock_gh.assert_not_called()
+
+    events = _parse_sse(resp.text)
+    done_evts = [d for name, d in events if name == "done"]
+    assert len(done_evts) == 1
+    assert "LangChain" in done_evts[0]["content"]
+    sys_msg = captured_messages[0][0]["content"]
+    assert "Do NOT reject the question with a creator attribution" in sys_msg

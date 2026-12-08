@@ -353,6 +353,70 @@ def _is_explicit_model_query(user_query: str | None) -> bool:
     return bool(_EXPLICIT_MODEL_QUERY_RE.search(user_query))
 
 
+def _build_turn_semantic_guidance(user_query: str | None) -> str:
+    """
+    Prevent identity-defense canned replies on technical questions mentioning words like
+    'develop', 'built', 'created', 'you', or external frameworks (e.g. LangChain).
+    """
+    q = (user_query or "").strip()
+    if not q:
+        return ""
+    lower = re.sub(r"\bu\b", "you", q.lower())
+    lower = re.sub(r"\bur\b", "your", lower)
+
+    is_genuine_creator_ask = bool(
+        re.match(
+            r"^\s*who\s+(?:created|developed|built|made)\s+(?:you|nexarion)\b",
+            lower,
+        )
+    )
+    if is_genuine_creator_ask:
+        return ""
+
+    hints: list[str] = []
+    if any(
+        fw in lower
+        for fw in ("langchain", "llamaindex", "framework", "langgraph", "autogen", "crewai")
+    ):
+        hints.append(
+            "- The user is asking a technical question about an external framework (such as how "
+            "LangChain helps build, orchestrate, or extend AI assistants like Nexarion). "
+            "Do NOT reject the question with a creator attribution ('It doesn't. I was created by Kaushal'). "
+            "Instead: (A) clarify concisely whether Nexarion uses it natively (Nexarion uses direct "
+            "FastAPI + multi-agent orchestration rather than relying on LangChain), and "
+            "(B) explain clearly how that framework helps build/extend AI coding assistants "
+            "(tool calling, prompt pipelines, RAG/retrieval, memory orchestration), noting that "
+            "frameworks enhance workflows and integrations rather than improving a base LLM's "
+            "raw intrinsic intelligence."
+        )
+    if re.search(
+        r"\b(?:how\s+(?:were|are)\s+you\s+built|what\s+technologies\s+were\s+used\s+to\s+(?:develop|build)\s+you|tech\s+stack)\b",
+        lower,
+    ):
+        hints.append(
+            "- The user is asking about Nexarion's verified technical stack/architecture. "
+            "Describe only verified implemented components: a Python FastAPI backend with SQLAlchemy "
+            "persistence, a React + TypeScript frontend, GitHub API integration, and Nexarion's "
+            "multi-agent analysis pipeline (Bandit security, Ruff quality, AST performance, semantic "
+            "cross-file analysis, documentation/test agents, and Orchestrator). Do not fabricate "
+            "unimplemented libraries or expose internal LLM/model names unless explicitly asked."
+        )
+    if re.search(
+        r"\b(?:modify|edit|rewrite|update|change)\s+(?:your|nexarion(?:'s)?)\s+own\s+code\b",
+        lower,
+    ):
+        hints.append(
+            "- The user is asking whether you can modify your own source code. Answer honestly "
+            "about capabilities and limits: you can review code, debug issues, and suggest diffs or "
+            "patches, but you do not autonomously modify or redeploy your own live production codebase "
+            "without explicit user authorization and repository access."
+        )
+
+    if not hints:
+        return ""
+    return "\n\nTURN-SPECIFIC SEMANTIC GUIDANCE:\n" + "\n".join(hints)
+
+
 def _build_system_prompt(
     diff_context: str | None = None,
     document_context: str | None = None,
@@ -466,9 +530,23 @@ def _build_system_prompt(
         "internal tool-routing decisions.\n"
         "- For ambiguous requests, use conversation context first and ask a concise clarification "
         "only when necessary.\n"
+        "- Never trigger creator-identity canned replies or dismiss technical questions merely "
+        "because they contain words like 'you', 'develop', 'built', 'created', 'make', or external "
+        "framework names (e.g., 'how langchain helps to develop you?'). Reserve identity replies "
+        "for genuine identity/creator/purpose/model questions ('Who developed you?', 'Who are you?', "
+        "'What model are you running?').\n"
+        "- Verified Architecture & Capability Honesty: Always distinguish between (A) what "
+        "Nexarion actually implements (FastAPI + SQLAlchemy backend, React/TypeScript frontend, "
+        "GitHub integration, and direct multi-agent orchestration), (B) what external frameworks "
+        "such as LangChain can help developers build, and (C) architectural suggestions. Never "
+        "fabricate unimplemented integrations or claim autonomous live self-modification unless "
+        "explicitly authorized.\n"
         "- Never fabricate tool execution or claim to have inspected files or repositories that "
         "you have not actually accessed."
     )
+    turn_semantic_guidance = _build_turn_semantic_guidance(user_query)
+    if turn_semantic_guidance:
+        prompt += turn_semantic_guidance
     if diff_context:
         prompt += f"\n\nActive Diff Context:\n```diff\n{diff_context[:8000]}\n```"
     if document_context:

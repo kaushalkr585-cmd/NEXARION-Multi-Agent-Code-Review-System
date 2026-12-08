@@ -89,6 +89,13 @@ _SHORTHAND_REPLACEMENTS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\b(?:deployd|deploued|deploied|deloyed)\b", re.IGNORECASE), "deployed"),
     (re.compile(r"\b(?:repositary|repositry|respository)\b", re.IGNORECASE), "repository"),
     (re.compile(r"\b(?:vulnerablity|vulns)\b", re.IGNORECASE), "vulnerability"),
+    (re.compile(r"\b(?:langchian|lang\s+chain)\b", re.IGNORECASE), "langchain"),
+    (re.compile(r"\b(?:techonologies|technologes|technolgies)\b", re.IGNORECASE), "technologies"),
+    (re.compile(r"\b(?:capabilites|capabillities)\b", re.IGNORECASE), "capabilities"),
+    (re.compile(r"\b(?:architechture|architectur)\b", re.IGNORECASE), "architecture"),
+    (re.compile(r"\b(?:modfy|modfiy)\b", re.IGNORECASE), "modify"),
+    (re.compile(r"\bsmartr\b", re.IGNORECASE), "smarter"),
+    (re.compile(r"\bbettr\b", re.IGNORECASE), "better"),
 )
 
 _DEPLOYMENT_CHATTER_RE = re.compile(
@@ -108,12 +115,29 @@ _TROUBLESHOOTING_QUESTION_RE = re.compile(
 
 _ASSISTANT_PROJECT_DISCUSSION_RE = re.compile(
     r"\b(?:improve|upgrade|optimize|make)\s+(?:your|nexarion(?:'s)?)\s+"
-    r"(?:ui|ux|design|performance|speed|responses?|prompts?|architecture)\b"
+    r"(?:ui|ux|design|performance|speed|responses?|prompts?|architecture|capabilities)\b"
+    r"|\bhow\s+(?:do\s+i|can\s+i|to)\s+make\s+(?:you|nexarion)\s+better\b"
     r"|\bwhat\s+do\s+you\s+think\s+about\s+(?:my|our)\s+(?:project|app|idea|code|design)\b"
     r"|\b(?:explain|describe|how\s+does)\s+(?:your|nexarion(?:'s)?)\s+"
     r"(?:multi[- ]agent|architecture|system|pipeline|routing|agents?)\b"
+    r"|\b(?:can\s+you\s+)?(?:modify|edit|rewrite|update|improve|change)\s+(?:your|nexarion(?:'s)?)\s+own\s+code\b"
     r"|\bi\s+(?:want|would\s+like)\s+to\s+test\s+(?:you|nexarion)\b"
     r"|\bhow\s+can\s+(?:i|someone|users?)\s+test\s+(?:you|nexarion)\b",
+    re.IGNORECASE,
+)
+
+_FRAMEWORK_OR_BUILD_QUESTION_RE = re.compile(
+    r"\b(?:how|can|could|does|do|what|why|would|will)\b.{0,80}\b"
+    r"(?:langchain|llamaindex|framework|frameworks|technologies|tech\s+stack|stack|"
+    r"built|develop\s+you|make\s+you\s+smarter|improve\s+your\s+capabilities|"
+    r"explain\s+your\s+multi[- ]agent)\b",
+    re.IGNORECASE,
+)
+
+_GENUINE_IDENTITY_OR_CREATOR_RE = re.compile(
+    r"^\s*(?:who\s+(?:are\s+you|created\s+you|developed\s+you|built\s+you|made\s+you)|"
+    r"what\s+(?:are\s+you|is\s+your\s+purpose)|introduce\s+yourself|"
+    r"(?:which|what)\s+model\s+(?:are\s+you\s+running(?:\s+on)?|powers\s+you))\b",
     re.IGNORECASE,
 )
 
@@ -466,10 +490,23 @@ class IntentClassifier:
                 reason="Deployment or live availability update directed conversationally.",
             )
 
-        # 3. Project / UI / Performance / Nexarion self-discussion & test-capability chat
-        # ("How can I improve your UI?", "How can I improve your performance?",
-        #  "What do you think about my project?", "Explain how your multi-agent architecture works",
-        #  "I want to test you")
+        # 3. Project / UI / Performance / Framework / Self-capability discussion without tool request
+        # Never mistake "How LangChain helps develop you?" or "Can you modify your own code?"
+        # for repo actions or creator-identity overrides.
+        if (
+            _FRAMEWORK_OR_BUILD_QUESTION_RE.search(prose_only)
+            and not _GENUINE_IDENTITY_OR_CREATOR_RE.search(prose_only)
+            and not _POSSESSIVE_REPO_RE.search(prose_only)
+            and not _REPO_TARGET_VERB_RE.search(prose_only)
+            and not has_gh_url
+        ):
+            return IntentClassificationResult(
+                semantic_intent=SemanticIntent.KNOWLEDGE_QUESTION,
+                route_intent=UserIntent.GENERAL_CODING,
+                requires_external_tools=False,
+                reason="Technical question about frameworks, AI assistant development, or system stack.",
+            )
+
         if (
             _ASSISTANT_PROJECT_DISCUSSION_RE.search(prose_only)
             and not _POSSESSIVE_REPO_RE.search(prose_only)
@@ -478,7 +515,10 @@ class IntentClassifier:
         ):
             sem = (
                 SemanticIntent.KNOWLEDGE_QUESTION
-                if "architecture" in prose_lower or prose_lower.startswith("explain")
+                if any(kw in prose_lower for kw in ("architecture", "multi-agent", "langchain", "capabilities"))
+                and (prose_lower.startswith(("explain", "can you explain", "how does", "how can", "what")) or "multi-agent" in prose_lower)
+                and "improve your architecture" not in prose_lower
+                and "make you better" not in prose_lower
                 else SemanticIntent.CASUAL_DISCUSSION
                 if "test you" in prose_lower or "test nexarion" in prose_lower
                 else SemanticIntent.PROJECT_DISCUSSION
@@ -492,7 +532,19 @@ class IntentClassifier:
                 semantic_intent=sem,
                 route_intent=route,
                 requires_external_tools=False,
-                reason="Discussion about Nexarion or general project advice without tool request.",
+                reason="Discussion about Nexarion architecture, capabilities, or project advice without tool request.",
+            )
+
+        if _GENUINE_IDENTITY_OR_CREATOR_RE.search(prose_only) and not _POSSESSIVE_REPO_RE.search(prose_only):
+            return IntentClassificationResult(
+                semantic_intent=SemanticIntent.KNOWLEDGE_QUESTION
+                if "model" in prose_lower
+                else SemanticIntent.GENERAL_CONVERSATION,
+                route_intent=UserIntent.GENERAL_CODING
+                if "model" in prose_lower
+                else UserIntent.CASUAL_CHAT,
+                requires_external_tools=False,
+                reason="Genuine Nexarion identity, creator, or runtime model question.",
             )
 
         # 4. Short conversational follow-ups resolved from recent history (coreference/pronouns)
@@ -828,6 +880,19 @@ class IntentClassifier:
                 "docker",
                 "css",
                 "html",
+                "langchain",
+                "llm",
+                "agent",
+                "multi-agent",
+                "framework",
+                "architecture",
+                "stack",
+                "technologies",
+                "capabilities",
+                "smarter",
+                "modify",
+                "rag",
+                "model",
             )
         ) and len(prose_only.split()) <= 12:
             return IntentClassificationResult(
