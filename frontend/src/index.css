@@ -1105,3 +1105,57 @@ select option {
   background-color: #0d0d0d;
   color: #f5f5f5;
 }
+
+/* ── ChatGPT-Style 3-Zone Chat Workspace & Dynamic Composer ── */
+.chat-workspace {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.chat-workspace-header {
+  flex-shrink: 0;
+}
+
+.chat-conversation {
+  flex: 1 1 0%;
+  min-height: 0;
+  min-width: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
+.chat-composer-wrapper {
+  flex-shrink: 0;
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+.nx-composer-textarea {
+  width: 100%;
+  box-sizing: border-box;
+  resize: none;
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) transparent;
+}
+
+.nx-composer-textarea::-webkit-scrollbar {
+  width: 6px;
+}
+
+.nx-composer-textarea::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.nx-composer-textarea::-webkit-scrollbar-thumb {
+  background: var(--scrollbar-thumb);
+  border-radius: var(--scrollbar-radius);
+}
+
+.nx-composer-textarea::-webkit-scrollbar-thumb:hover {
+  background: var(--scrollbar-thumb-hover);
+}

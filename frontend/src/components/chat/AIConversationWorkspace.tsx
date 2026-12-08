@@ -46,6 +46,10 @@ import { FeedbackModal } from "./FeedbackModal";
 import { feedbackApi } from "../../services/api";
 import { ComposerIntegrationsMenu } from "./ComposerIntegrationsMenu";
 import { InspectionJobCard } from "./InspectionJobCard";
+import {
+  getCurrentViewportBounds,
+  resizeTextareaElement,
+} from "./composerUtils";
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -177,18 +181,44 @@ export const AIConversationWorkspace: React.FC<AIConversationWorkspaceProps> = R
   const [editError, setEditError] = useState<string | null>(null);
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const editTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const draftsByConvRef = useRef<Map<string, string>>(new Map());
+  const activeDraftKeyRef = useRef<string>(conversation?.id || "__new__");
 
   useEffect(() => {
-    if (!conversation) {
-      setInput("");
+    const nextKey = conversation?.id || "__new__";
+    if (nextKey !== activeDraftKeyRef.current) {
+      // Save outgoing conversation draft before switching, then restore incoming thread draft
+      if (input) {
+        draftsByConvRef.current.set(activeDraftKeyRef.current, input);
+      } else {
+        draftsByConvRef.current.delete(activeDraftKeyRef.current);
+      }
+      activeDraftKeyRef.current = nextKey;
+      const restored = draftsByConvRef.current.get(nextKey) || "";
+      setInput(restored);
       setDiffContext("");
       setShowDiffInput(false);
       setAttachments([]);
       setEditingMessageId(null);
       setEditingContent("");
       setEditError(null);
+    } else if (!conversation) {
+      setEditingMessageId(null);
+      setEditingContent("");
+      setEditError(null);
     }
   }, [conversation?.id]);
+
+  // Keep per-conversation draft ref synchronized cleanly
+  useEffect(() => {
+    const key = conversation?.id || "__new__";
+    if (input) {
+      draftsByConvRef.current.set(key, input);
+    } else {
+      draftsByConvRef.current.delete(key);
+    }
+  }, [input, conversation?.id]);
 
   useEffect(() => {
     if (initialPrompt && initialPrompt.trim()) {
@@ -490,45 +520,53 @@ export const AIConversationWorkspace: React.FC<AIConversationWorkspaceProps> = R
   );
 
   const adjustTextareaHeight = useCallback(() => {
-    const textarea = textareaRef.current;
-    if (!textarea) return;
-
-    const vh =
-      typeof window !== "undefined"
-        ? window.visualViewport?.height || window.innerHeight || 768
-        : 768;
-    const isMobile = typeof window !== "undefined" ? window.innerWidth < 640 : false;
-    const minHeight = isMobile ? 36 : 40;
-    const maxHeight = isMobile
-      ? Math.max(96, Math.min(144, Math.floor(vh * 0.25)))
-      : Math.max(120, Math.min(220, Math.floor(vh * 0.34)));
-
-    if (!input || !input.trim()) {
-      textarea.style.height = `${minHeight}px`;
-      textarea.style.overflowY = "hidden";
-      return;
-    }
-
-    textarea.style.height = `${minHeight}px`;
-    const scrollHeight = textarea.scrollHeight;
-    const targetHeight = Math.min(Math.max(scrollHeight, minHeight), maxHeight);
-    textarea.style.height = `${targetHeight}px`;
-    textarea.style.overflowY = scrollHeight > maxHeight ? "auto" : "hidden";
+    resizeTextareaElement(textareaRef.current, input, getCurrentViewportBounds());
   }, [input]);
+
+  const adjustEditTextareaHeight = useCallback(() => {
+    if (!editTextareaRef.current) return;
+    resizeTextareaElement(
+      editTextareaRef.current,
+      editingContent,
+      getCurrentViewportBounds(),
+      { minHeight: 68, maxHeight: 240 }
+    );
+  }, [editingContent]);
 
   useLayoutEffect(() => {
     adjustTextareaHeight();
-  }, [input, conversation?.id, adjustTextareaHeight]);
+  }, [
+    input,
+    conversation?.id,
+    githubMode,
+    attachments.length,
+    showDiffInput,
+    adjustTextareaHeight,
+  ]);
+
+  useLayoutEffect(() => {
+    if (editingMessageId) {
+      adjustEditTextareaHeight();
+    }
+  }, [editingMessageId, editingContent, adjustEditTextareaHeight]);
 
   useEffect(() => {
-    const handleResize = () => adjustTextareaHeight();
+    let rafId: number | null = null;
+    const handleResize = () => {
+      if (rafId !== null) cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(() => {
+        adjustTextareaHeight();
+        if (editingMessageId) adjustEditTextareaHeight();
+      });
+    };
     window.addEventListener("resize", handleResize);
     window.visualViewport?.addEventListener("resize", handleResize);
     return () => {
+      if (rafId !== null) cancelAnimationFrame(rafId);
       window.removeEventListener("resize", handleResize);
       window.visualViewport?.removeEventListener("resize", handleResize);
     };
-  }, [adjustTextareaHeight]);
+  }, [adjustTextareaHeight, adjustEditTextareaHeight, editingMessageId]);
 
   const handleScroll = useCallback(() => {
     const container = scrollContainerRef.current;
@@ -674,9 +712,17 @@ export const AIConversationWorkspace: React.FC<AIConversationWorkspaceProps> = R
     const content = messagesContentRef.current;
     if (!container) return;
 
+    let prevContentHeight = content ? content.scrollHeight : container.scrollHeight;
+
     const observer = new ResizeObserver(() => {
       guardOverflowAncestors();
-      if (isUserNearBottomRef.current && !isJumpingRef.current) {
+      const nextContentHeight = content ? content.scrollHeight : container.scrollHeight;
+      const contentGrew = nextContentHeight > prevContentHeight + 1;
+      prevContentHeight = nextContentHeight;
+
+      // Only pin to bottom when new message content grows (or actively streaming),
+      // never hijack scroll position simply because the composer textarea expanded/collapsed.
+      if ((contentGrew || isSending) && isUserNearBottomRef.current && !isJumpingRef.current) {
         requestAnimationFrame(() => {
           const c = scrollContainerRef.current;
           if (!c || !isUserNearBottomRef.current || isJumpingRef.current) return;
@@ -693,7 +739,7 @@ export const AIConversationWorkspace: React.FC<AIConversationWorkspaceProps> = R
       observer.observe(content);
     }
     return () => observer.disconnect();
-  }, [messages.length > 0, guardOverflowAncestors]);
+  }, [messages.length > 0, isSending, guardOverflowAncestors]);
 
   const saveEditedMessage = async (messageId: string) => {
     const trimmed = editingContent.trim();
@@ -750,10 +796,12 @@ export const AIConversationWorkspace: React.FC<AIConversationWorkspaceProps> = R
 
     wasJustSubmittedRef.current = true;
 
+    draftsByConvRef.current.delete(conversation?.id || "__new__");
     setInput("");
     setDiffContext("");
     setShowDiffInput(false);
     setAttachments([]);
+    resizeTextareaElement(textareaRef.current, "", getCurrentViewportBounds());
 
     if (setWaveState) {
       setWaveState("receiving");
@@ -848,9 +896,9 @@ export const AIConversationWorkspace: React.FC<AIConversationWorkspaceProps> = R
 +        return True`;
 
   return (
-    <div className="flex flex-col h-full w-full min-w-0 relative z-10 min-h-0 overflow-hidden">
+    <div className="chat-workspace flex flex-col flex-1 h-full w-full min-w-0 relative z-10 min-h-0 overflow-hidden">
 
-      <header className="hidden md:flex flex-shrink-0 items-center justify-between px-6 py-4 border-b border-white/10 bg-black/60 backdrop-blur-md z-20">
+      <header className="chat-workspace-header hidden md:flex flex-shrink-0 items-center justify-between px-6 py-4 border-b border-white/10 bg-black/60 backdrop-blur-md z-20">
         <div className="flex items-center gap-3 min-w-0">
           {onBack && (
             <button
@@ -1008,7 +1056,7 @@ export const AIConversationWorkspace: React.FC<AIConversationWorkspaceProps> = R
           <div
             ref={scrollContainerRef}
             onScroll={handleScroll}
-            className={`nx-chat-scroll-container flex-1 min-h-0 min-w-0 overflow-y-auto overflow-x-hidden overscroll-y-contain overscroll-contain ${CHAT_HORIZONTAL_PADDING_CLASS} py-3.5 sm:py-6`}
+            className={`chat-conversation nx-chat-scroll-container flex-1 min-h-0 min-w-0 overflow-y-auto overflow-x-hidden overscroll-y-contain overscroll-contain ${CHAT_HORIZONTAL_PADDING_CLASS} py-3.5 sm:py-6`}
           >
             <div ref={messagesContentRef} className={`${CHAT_COLUMN_CONTAINER_CLASS} space-y-5 sm:space-y-6`}>
               {messages.map((msg, idx) => {
@@ -1033,6 +1081,7 @@ export const AIConversationWorkspace: React.FC<AIConversationWorkspaceProps> = R
                             </span>
                           </div>
                           <textarea
+                            ref={editTextareaRef}
                             value={editingContent}
                             onChange={(e) => setEditingContent(e.target.value)}
                             onKeyDown={(e) => {
@@ -1044,9 +1093,9 @@ export const AIConversationWorkspace: React.FC<AIConversationWorkspaceProps> = R
                                 setEditError(null);
                               }
                             }}
-                            rows={3}
+                            rows={2}
                             disabled={isSavingEdit || isSending}
-                            className="w-full bg-black/70 text-white border border-white/20 rounded-xl p-3 text-xs sm:text-sm font-sans resize-y focus:outline-none focus:border-white/50 leading-relaxed block"
+                            className="nx-composer-textarea w-full min-w-0 box-border bg-black/70 text-white border border-white/20 rounded-xl p-3 text-xs sm:text-sm font-sans resize-none focus:outline-none focus:border-white/50 leading-relaxed overflow-x-hidden block"
                             autoFocus
                           />
                           {editError && (
@@ -1342,7 +1391,7 @@ export const AIConversationWorkspace: React.FC<AIConversationWorkspaceProps> = R
         )}
       </div>
 
-      <div className={`flex-shrink-0 shrink-0 ${CHAT_HORIZONTAL_PADDING_CLASS} py-2 sm:py-3 pb-[max(0.5rem,env(safe-area-inset-bottom))] border-t border-white/10 bg-black/85 backdrop-blur-lg z-20`}>
+      <div className={`chat-composer-wrapper flex-shrink-0 shrink-0 w-full min-w-0 box-border ${CHAT_HORIZONTAL_PADDING_CLASS} py-2 sm:py-3 pb-[max(0.5rem,env(safe-area-inset-bottom))] border-t border-white/10 bg-black/85 backdrop-blur-lg z-20`}>
         <div className={CHAT_COLUMN_CONTAINER_CLASS}>
         {showDiffInput && (
           <div className="mb-2 p-2.5 sm:p-3 rounded-xl bg-neutral-900/80 border border-white/15 animate-fade-in">
@@ -1546,64 +1595,14 @@ export const AIConversationWorkspace: React.FC<AIConversationWorkspaceProps> = R
             </div>
           )}
 
-          <div className="flex items-end gap-1.5 sm:gap-2.5 w-full min-w-0">
-            <div className="relative flex items-center flex-shrink-0 pb-0.5">
-              <button
-                type="button"
-                data-plus-menu-trigger="true"
-                onClick={() => setIsPlusMenuOpen((prev) => !prev)}
-                disabled={isSending}
-                className={`w-8 h-8 sm:w-9 sm:h-9 rounded-full flex items-center justify-center transition-colors cursor-pointer flex-shrink-0 border ${
-                  isPlusMenuOpen
-                    ? "bg-white/20 text-white border-white/30"
-                    : "bg-white/[0.06] hover:bg-white/15 text-neutral-300 hover:text-white border-white/10"
-                }`}
-                title="Add tools & integrations"
-                aria-label="Open integrations menu"
-                aria-expanded={isPlusMenuOpen}
-                aria-haspopup="menu"
-              >
-                <PlusIcon className={`w-4 h-4 sm:w-[17px] sm:h-[17px] transition-transform duration-150 ${isPlusMenuOpen ? "rotate-45" : ""}`} />
-              </button>
-
-              <ComposerIntegrationsMenu
-                isOpen={isPlusMenuOpen}
-                onClose={() => setIsPlusMenuOpen(false)}
-                githubEnabled={githubMode}
-                githubConnected={Boolean(githubStatus?.connected)}
-                hasDiffAttached={Boolean(showDiffInput || diffContext)}
-                attachmentsCount={attachments.length}
-                onToggleGitHub={() => {
-                  if (onToggleGitHubMode) {
-                    onToggleGitHubMode(!githubMode);
-                  }
-                }}
-                onTriggerAttachFile={() => fileInputRef.current?.click()}
-                onToggleAttachDiff={() => setShowDiffInput((prev) => !prev)}
-              />
-
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept=".pdf,.txt,.diff,.patch,.py,.js,.ts,.tsx,.json,.yaml,.yml,.md,text/*,application/pdf"
-                multiple
-                className="hidden"
-                onChange={(e) => {
-                  if (e.target.files) {
-                    handleFileSelect(e.target.files);
-                    e.target.value = "";
-                  }
-                }}
-              />
-            </div>
-
-            <div className="flex-1 min-w-0 flex items-center py-0.5">
+          <div className="flex flex-col w-full min-w-0 gap-1.5">
+            <div className="w-full min-w-0">
               <textarea
                 ref={textareaRef}
                 value={input}
-                onChange={(e) => {
-                  setInput(e.target.value);
-                  adjustTextareaHeight();
+                onChange={(e) => setInput(e.target.value)}
+                onPaste={() => {
+                  requestAnimationFrame(() => adjustTextareaHeight());
                 }}
                 onKeyDown={handleKeyDown}
                 onCompositionStart={() => {
@@ -1623,32 +1622,91 @@ export const AIConversationWorkspace: React.FC<AIConversationWorkspaceProps> = R
                 }
                 rows={1}
                 disabled={isSending}
-                className="w-full min-w-0 bg-transparent text-white placeholder-neutral-500 placeholder:truncate text-sm sm:text-[15px] leading-5 sm:leading-6 px-1 py-1.5 sm:py-2 min-h-[36px] sm:min-h-[40px] max-h-[144px] sm:max-h-[220px] resize-none focus:outline-none overflow-x-hidden block"
+                className="nx-composer-textarea w-full min-w-0 box-border bg-transparent text-white placeholder-neutral-500 placeholder:truncate text-sm sm:text-[15px] leading-6 px-2 py-2 min-h-[44px] sm:min-h-[48px] max-h-[180px] sm:max-h-[220px] resize-none focus:outline-none overflow-x-hidden block"
               />
             </div>
 
-            <div className="flex items-center flex-shrink-0 pb-0.5">
-              {isSending ? (
-                <button
-                  type="button"
-                  onClick={onStopGeneration}
-                  className="w-8 h-8 sm:w-9 sm:h-9 rounded-full bg-white text-black hover:bg-neutral-200 active:scale-95 transition-all duration-200 flex items-center justify-center cursor-pointer"
-                  title="Stop generating"
-                  aria-label="Stop generation"
-                >
-                  <StopSquareIcon className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-black" />
-                </button>
-              ) : (
-                <button
-                  type="submit"
-                  disabled={!input.trim() || attachments.some((a) => a.status === "uploading")}
-                  className="w-8 h-8 sm:w-9 sm:h-9 rounded-full bg-white text-black hover:bg-neutral-200 active:scale-95 disabled:opacity-30 disabled:cursor-not-allowed disabled:hover:bg-white disabled:active:scale-100 transition-all duration-200 flex items-center justify-center font-medium cursor-pointer"
-                  title="Send message (Enter)"
-                  aria-label="Send message"
-                >
-                  <ArrowUpIcon className="w-4 h-4 sm:w-[17px] sm:h-[17px] text-black" />
-                </button>
-              )}
+            <div className="flex items-center justify-between gap-2 w-full min-w-0 pt-0.5">
+              <div className="flex items-center gap-2 min-w-0">
+                <div className="relative flex items-center flex-shrink-0">
+                  <button
+                    type="button"
+                    data-plus-menu-trigger="true"
+                    onClick={() => setIsPlusMenuOpen((prev) => !prev)}
+                    disabled={isSending}
+                    className={`w-8 h-8 sm:w-9 sm:h-9 rounded-full flex items-center justify-center transition-colors cursor-pointer flex-shrink-0 border ${
+                      isPlusMenuOpen
+                        ? "bg-white/20 text-white border-white/30"
+                        : "bg-white/[0.06] hover:bg-white/15 text-neutral-300 hover:text-white border-white/10"
+                    }`}
+                    title="Add tools & integrations"
+                    aria-label="Open integrations menu"
+                    aria-expanded={isPlusMenuOpen}
+                    aria-haspopup="menu"
+                  >
+                    <PlusIcon className={`w-4 h-4 sm:w-[17px] sm:h-[17px] transition-transform duration-150 ${isPlusMenuOpen ? "rotate-45" : ""}`} />
+                  </button>
+
+                  <ComposerIntegrationsMenu
+                    isOpen={isPlusMenuOpen}
+                    onClose={() => setIsPlusMenuOpen(false)}
+                    githubEnabled={githubMode}
+                    githubConnected={Boolean(githubStatus?.connected)}
+                    hasDiffAttached={Boolean(showDiffInput || diffContext)}
+                    attachmentsCount={attachments.length}
+                    onToggleGitHub={() => {
+                      if (onToggleGitHubMode) {
+                        onToggleGitHubMode(!githubMode);
+                      }
+                    }}
+                    onTriggerAttachFile={() => fileInputRef.current?.click()}
+                    onToggleAttachDiff={() => setShowDiffInput((prev) => !prev)}
+                  />
+
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept=".pdf,.txt,.diff,.patch,.py,.js,.ts,.tsx,.json,.yaml,.yml,.md,text/*,application/pdf"
+                    multiple
+                    className="hidden"
+                    onChange={(e) => {
+                      if (e.target.files) {
+                        handleFileSelect(e.target.files);
+                        e.target.value = "";
+                      }
+                    }}
+                  />
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2 flex-shrink-0">
+                {input.length >= 2000 && (
+                  <span className="text-[11px] font-mono text-neutral-400 tabular-nums select-none">
+                    {input.length.toLocaleString()} chars
+                  </span>
+                )}
+                {isSending ? (
+                  <button
+                    type="button"
+                    onClick={onStopGeneration}
+                    className="w-8 h-8 sm:w-9 sm:h-9 rounded-full bg-white text-black hover:bg-neutral-200 active:scale-95 transition-all duration-200 flex items-center justify-center cursor-pointer"
+                    title="Stop generating"
+                    aria-label="Stop generation"
+                  >
+                    <StopSquareIcon className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-black" />
+                  </button>
+                ) : (
+                  <button
+                    type="submit"
+                    disabled={!input.trim() || attachments.some((a) => a.status === "uploading")}
+                    className="w-8 h-8 sm:w-9 sm:h-9 rounded-full bg-white text-black hover:bg-neutral-200 active:scale-95 disabled:opacity-30 disabled:cursor-not-allowed disabled:hover:bg-white disabled:active:scale-100 transition-all duration-200 flex items-center justify-center font-medium cursor-pointer"
+                    title="Send message (Enter)"
+                    aria-label="Send message"
+                  >
+                    <ArrowUpIcon className="w-4 h-4 sm:w-[17px] sm:h-[17px] text-black" />
+                  </button>
+                )}
+              </div>
             </div>
           </div>
         </form>

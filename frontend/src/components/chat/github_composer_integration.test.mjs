@@ -103,18 +103,20 @@ test("Prompt composer buttons inside message box are balanced and compact", () =
 test("Prompt composer textarea stays at default single-line height when empty on mobile and desktop", () => {
   const wsPath = path.join(__dirname, "AIConversationWorkspace.tsx");
   const wsContent = fs.readFileSync(wsPath, "utf-8");
+  const utilsPath = path.join(__dirname, "composerUtils.ts");
+  const utilsContent = fs.readFileSync(utilsPath, "utf-8");
 
   assert.ok(
-    wsContent.includes("if (!input || !input.trim())"),
-    "adjustTextareaHeight must lock textarea to minHeight when input is empty or whitespace"
+    utilsContent.includes("!rawValue || (!rawValue.includes(\"\\n\") && !rawValue.trim())"),
+    "resizeTextareaElement must lock textarea to minHeight when input is empty or whitespace-only"
   );
   assert.ok(
-    wsContent.includes("textarea.style.height = `${minHeight}px`"),
+    utilsContent.includes("textarea.style.height = `${bounds.minHeight}px`"),
     "Empty textarea must immediately use minHeight rather than unbounded scrollHeight"
   );
   assert.ok(
-    wsContent.includes("min-h-[36px] sm:min-h-[40px]"),
-    "Textarea must define responsive minimum height baseline"
+    wsContent.includes("min-h-[44px] sm:min-h-[48px]"),
+    "Textarea must define responsive minimum height baseline (44px mobile / 48px desktop)"
   );
   assert.ok(
     wsContent.includes("placeholder:truncate"),
