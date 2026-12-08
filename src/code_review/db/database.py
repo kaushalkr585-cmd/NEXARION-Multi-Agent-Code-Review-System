@@ -2,6 +2,7 @@ import logging
 import time
 from collections.abc import Generator
 from functools import lru_cache
+from typing import Any
 
 from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.engine import Engine
@@ -164,31 +165,60 @@ def init_database(max_retries: int = 3, retry_delay: float = 2.0) -> None:
                 )
 
         if "conversations" in table_names:
-            conn.execute(
-                text(
-                    "CREATE INDEX IF NOT EXISTS idx_conversations_user_updated "
-                    "ON conversations (user_id, updated_at DESC)"
+            conv_idxs = {idx["name"] for idx in inspector.get_indexes("conversations")}
+            if "idx_conversations_user_updated" not in conv_idxs:
+                conn.execute(
+                    text(
+                        "CREATE INDEX IF NOT EXISTS idx_conversations_user_updated "
+                        "ON conversations (user_id, updated_at DESC)"
+                    )
                 )
-            )
-            conn.execute(
-                text(
-                    "CREATE INDEX IF NOT EXISTS idx_conversations_user_archived_updated "
-                    "ON conversations (user_id, is_archived, updated_at DESC)"
+            if "idx_conversations_user_archived_updated" not in conv_idxs:
+                conn.execute(
+                    text(
+                        "CREATE INDEX IF NOT EXISTS idx_conversations_user_archived_updated "
+                        "ON conversations (user_id, is_archived, updated_at DESC)"
+                    )
                 )
-            )
         if "messages" in table_names:
-            conn.execute(
-                text(
-                    "CREATE INDEX IF NOT EXISTS idx_messages_conv_created "
-                    "ON messages (conversation_id, created_at ASC)"
+            msg_cols = {c["name"] for c in inspector.get_columns("messages")}
+            msg_idxs = {idx["name"] for idx in inspector.get_indexes("messages")}
+            if "client_request_id" not in msg_cols:
+                conn.execute(
+                    text("ALTER TABLE messages ADD COLUMN client_request_id VARCHAR(100) DEFAULT NULL")
                 )
-            )
-            conn.execute(
-                text(
-                    "CREATE INDEX IF NOT EXISTS idx_messages_conv_created_desc "
-                    "ON messages (conversation_id, created_at DESC)"
+            if "generation_id" not in msg_cols:
+                conn.execute(
+                    text("ALTER TABLE messages ADD COLUMN generation_id VARCHAR(100) DEFAULT NULL")
                 )
-            )
+            if "idx_messages_client_request_id" not in msg_idxs:
+                conn.execute(
+                    text(
+                        "CREATE INDEX IF NOT EXISTS idx_messages_client_request_id "
+                        "ON messages (client_request_id)"
+                    )
+                )
+            if "idx_messages_generation_id" not in msg_idxs:
+                conn.execute(
+                    text(
+                        "CREATE INDEX IF NOT EXISTS idx_messages_generation_id "
+                        "ON messages (generation_id)"
+                    )
+                )
+            if "idx_messages_conv_created" not in msg_idxs:
+                conn.execute(
+                    text(
+                        "CREATE INDEX IF NOT EXISTS idx_messages_conv_created "
+                        "ON messages (conversation_id, created_at ASC)"
+                    )
+                )
+            if "idx_messages_conv_created_desc" not in msg_idxs:
+                conn.execute(
+                    text(
+                        "CREATE INDEX IF NOT EXISTS idx_messages_conv_created_desc "
+                        "ON messages (conversation_id, created_at DESC)"
+                    )
+                )
 
         if conn.dialect.name == "postgresql":
             if "conversation_memories" in table_names:
@@ -310,3 +340,56 @@ def init_database(max_retries: int = 3, retry_delay: float = 2.0) -> None:
                 )
             )
     logger.info("Database schema initialized successfully.")
+
+
+_MESSAGE_TRACKING_CHECKED_ENGINES: set[int] = set()
+
+
+def ensure_message_tracking_columns(engine: Any = None) -> None:
+    """Safely add Phase 2 idempotency columns on legacy DBs that bypassed init_database."""
+    target_engine = engine or get_engine()
+    engine_key = id(target_engine)
+    if engine_key in _MESSAGE_TRACKING_CHECKED_ENGINES:
+        return
+    try:
+        ro_inspector = inspect(target_engine)
+        if "messages" not in set(ro_inspector.get_table_names()):
+            return
+        msg_cols = {c["name"] for c in ro_inspector.get_columns("messages")}
+        if "client_request_id" in msg_cols and "generation_id" in msg_cols:
+            _MESSAGE_TRACKING_CHECKED_ENGINES.add(engine_key)
+            return
+
+        with target_engine.begin() as conn:
+            inspector = inspect(conn)
+            msg_cols = {c["name"] for c in inspector.get_columns("messages")}
+            if "client_request_id" not in msg_cols:
+                conn.execute(
+                    text(
+                        "ALTER TABLE messages ADD COLUMN client_request_id VARCHAR(100) DEFAULT NULL"
+                    )
+                )
+            if "generation_id" not in msg_cols:
+                conn.execute(
+                    text(
+                        "ALTER TABLE messages ADD COLUMN generation_id VARCHAR(100) DEFAULT NULL"
+                    )
+                )
+            msg_idxs = {idx["name"] for idx in inspector.get_indexes("messages")}
+            if "idx_messages_client_request_id" not in msg_idxs:
+                conn.execute(
+                    text(
+                        "CREATE INDEX IF NOT EXISTS idx_messages_client_request_id "
+                        "ON messages (client_request_id)"
+                    )
+                )
+            if "idx_messages_generation_id" not in msg_idxs:
+                conn.execute(
+                    text(
+                        "CREATE INDEX IF NOT EXISTS idx_messages_generation_id "
+                        "ON messages (generation_id)"
+                    )
+                )
+        _MESSAGE_TRACKING_CHECKED_ENGINES.add(engine_key)
+    except Exception as exc:
+        logger.debug("ensure_message_tracking_columns skipped/failed: %s", exc)

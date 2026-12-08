@@ -224,6 +224,8 @@ class MessageRecord(Base):
     role: Mapped[str] = mapped_column(String(20), nullable=False)
     content: Mapped[str] = mapped_column(Text, nullable=False)
     feedback: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    client_request_id: Mapped[str | None] = mapped_column(String(100), index=True, nullable=True)
+    generation_id: Mapped[str | None] = mapped_column(String(100), index=True, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, index=True)
 
     conversation: Mapped[ConversationRecord] = relationship(

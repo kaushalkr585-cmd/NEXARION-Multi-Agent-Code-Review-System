@@ -21,7 +21,7 @@ interface MessageActionToolbarProps {
   contentRef?: React.RefObject<HTMLDivElement | null>;
 }
 
-export const MessageActionToolbar: React.FC<MessageActionToolbarProps> = ({
+export const MessageActionToolbar: React.FC<MessageActionToolbarProps> = React.memo(({
   content,
   feedback,
   isGenerating = false,
@@ -259,4 +259,5 @@ export const MessageActionToolbar: React.FC<MessageActionToolbarProps> = ({
       )}
     </div>
   );
-};
+});
+MessageActionToolbar.displayName = "MessageActionToolbar";

@@ -6,10 +6,11 @@ import { fileURLToPath } from "node:url";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
-import { MarkdownContent } from "./MarkdownContent.tsx";
+import { MarkdownCodeActionContext, MarkdownContent } from "./MarkdownContent.tsx";
 import {
   analyzeCodeBlockLines,
   analyzeTableFromHast,
+  detectCodeFileInfo,
   normalizeCodeLanguage,
   preprocessMarkdown,
   sanitizeLinkHref,
@@ -478,5 +479,64 @@ test("Phase 2 & 3 & 4: Intelligent code block line wrapping, App/Workspace flex 
     desktopTableCodeMatch[1].includes("overflow-wrap: break-word;") &&
       !desktopTableCodeMatch[1].includes("overflow-wrap: anywhere;"),
     "Desktop table inline code pills must use break-word rather than anywhere"
+  );
+});
+
+test("Phase 3, 4 & 5: Indented streaming fences, file path detection, CodeBlock actions, and editorial prose UI", () => {
+  // Indented streaming code fence inside a numbered step
+  const indentedPartial = "1. Step one\n    ```typescript\n    export function ping() {\n      return true;";
+  const preparedIndented = preprocessMarkdown(indentedPartial, true);
+  assert.ok(
+    preparedIndented.endsWith("\n    ```"),
+    "Auto-closes indented streaming code fences at their matching indentation"
+  );
+
+  // Language normalization + file path detection
+  assert.deepEqual(normalizeCodeLanguage("python:src/api/routes.py"), {
+    id: "python",
+    label: "Python",
+  });
+  const colonFile = detectCodeFileInfo("python:src/api/routes.py", "def ok(): pass");
+  assert.equal(colonFile.filePath, "src/api/routes.py");
+  assert.equal(colonFile.downloadFilename, "routes.py");
+
+  const commentFile = detectCodeFileInfo(
+    "typescript",
+    "// utils/retry.ts\nexport async function withRetry() {}"
+  );
+  assert.equal(commentFile.filePath, "utils/retry.ts");
+  assert.equal(commentFile.downloadFilename, "retry.ts");
+
+  const fallbackFile = detectCodeFileInfo("rust", "fn main() {}");
+  assert.equal(fallbackFile.filePath, null);
+  assert.equal(fallbackFile.downloadFilename, "snippet.rs");
+
+  // CodeBlock renders file path pill, Download button, Line numbers toggle, Explain & Debug when context provided
+  const codeWithHeaderMd = [
+    "```python",
+    "# services/auth_service.py",
+    "def verify_token(tok: str) -> bool:",
+    "    return bool(tok)",
+    "```",
+  ].join("\n");
+
+  const html = renderToStaticMarkup(
+    React.createElement(
+      MarkdownCodeActionContext.Provider,
+      { value: { onCodeAction: () => {}, isStreaming: false } },
+      React.createElement(MarkdownContent, { content: codeWithHeaderMd, isStreaming: false })
+    )
+  );
+  assert.ok(html.includes("services/auth_service.py"), "Renders detected file path badge");
+  assert.ok(html.includes('aria-label="Download auth_service.py"'), "Renders per-block Download action");
+  assert.ok(html.includes('aria-label="Show line numbers"'), "Renders line numbers toggle");
+  assert.ok(html.includes('aria-label="Explain code"'), "Renders Explain code action");
+  assert.ok(html.includes('aria-label="Debug code"'), "Renders Debug code action");
+
+  const workspaceSrc = fs.readFileSync(path.join(__dirname, "AIConversationWorkspace.tsx"), "utf-8");
+  assert.ok(
+    workspaceSrc.includes("MarkdownCodeActionContext.Provider") &&
+      workspaceSrc.includes("useCardSurface = isError || hasInspectionJob || hasCandidates"),
+    "AIConversationWorkspace wires CodeBlock actions and reserves boxed surface for cards/errors"
   );
 });

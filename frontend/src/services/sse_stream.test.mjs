@@ -127,3 +127,29 @@ test("readSSEStream returns silently when user aborts stream", async () => {
 
   assert.equal(errors.length, 0);
 });
+
+test("readSSEStream deduplicates repeated SSE event IDs and fires onDone once", async () => {
+  const sseBody = [
+    "id: 1\nevent: ack\ndata: {\"conversation_id\":\"c1\",\"generation_id\":\"g1\"}\n\n",
+    "id: 2\nevent: token\ndata: {\"chunk\":\"Hello \"}\n\n",
+    "id: 2\nevent: token\ndata: {\"chunk\":\"Hello \"}\n\n",
+    "id: 3\nevent: token\ndata: {\"chunk\":\"world!\"}\n\n",
+    "id: 4\nevent: done\ndata: {\"conversation_id\":\"c1\",\"message_id\":\"m1\",\"generation_id\":\"g1\",\"content\":\"Hello world!\",\"created_at\":\"2026-01-01T00:00:00Z\"}\n\n",
+    "id: 5\nevent: token\ndata: {\"chunk\":\"TRAILING\"}\n\n",
+    "id: 6\nevent: done\ndata: {\"conversation_id\":\"c1\",\"message_id\":\"m1\",\"generation_id\":\"g1\",\"content\":\"Hello world!\",\"created_at\":\"2026-01-01T00:00:00Z\"}\n\n",
+  ].join("");
+
+  const tokens = [];
+  const dones = [];
+  const resp = new Response(sseBody, { status: 200 });
+
+  await readSSEStream(resp, {
+    onToken: (t) => tokens.push(t),
+    onDone: (d) => dones.push(d),
+    idleTimeoutMs: 2000,
+  });
+
+  assert.equal(tokens.join(""), "Hello world!");
+  assert.equal(dones.length, 1);
+  assert.equal(dones[0].generation_id, "g1");
+});

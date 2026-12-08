@@ -54,6 +54,24 @@ import { BackIcon, CloseIcon, CodeIcon, MenuIcon, PlusIcon, SearchIcon, Settings
 import { useDocumentTitle } from "./hooks/useDocumentTitle";
 import { getViewFromPath, getPathFromView } from "./utils/router";
 
+const createClientRequestId = (): string => {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return `req-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+};
+
+const matchesStreamAssistant = (
+  msg: Message,
+  asstTempId: string,
+  canonicalAsstId?: string,
+  generationId?: string
+): boolean =>
+  msg.clientKey === asstTempId ||
+  msg.id === asstTempId ||
+  Boolean(canonicalAsstId && msg.id === canonicalAsstId) ||
+  Boolean(generationId && msg.generation_id === generationId);
+
 export const App: React.FC = () => {
 
   const initialRoute = useMemo(() => {
@@ -237,6 +255,7 @@ export const App: React.FC = () => {
             : "streaming";
           return {
             ...m,
+            clientKey: m.clientKey || (m.id.startsWith("temp-") ? m.id : undefined),
             id: job.message_id && m.id.startsWith("temp-") ? job.message_id : m.id,
             content: nextContent,
             status: nextStatus,
@@ -479,6 +498,7 @@ export const App: React.FC = () => {
   const streamedContentRef = useRef<Map<string, string>>(new Map());
   const streamingMessageIdsRef = useRef<Map<string, string>>(new Map());
   const skipFetchConversationIdRef = useRef<string | null>(null);
+  const inFlightSubmitRef = useRef<Set<string>>(new Set());
   const mobileMenuRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -890,9 +910,17 @@ export const App: React.FC = () => {
             setLiveStatusDetail(null);
           }
           const streamedContent = streamedContentRef.current.get(requestedId);
-          if (streamedContent && activeStreamControllersRef.current.has(requestedId)) {
+          const streamedMsgId = streamingMessageIdsRef.current.get(requestedId) || `streaming-${requestedId}`;
+          const serverMsgs = conv.messages || [];
+          const hasAlreadyPersistedReply =
+            serverMsgs.some((m) => m.id === streamedMsgId || m.clientKey === streamedMsgId) ||
+            (serverMsgs.length > 0 &&
+              serverMsgs[serverMsgs.length - 1].role === "assistant" &&
+              Boolean(serverMsgs[serverMsgs.length - 1].content?.trim()));
+          if (streamedContent && activeStreamControllersRef.current.has(requestedId) && !hasAlreadyPersistedReply) {
             const assistantMessage: Message = {
-              id: streamingMessageIdsRef.current.get(requestedId) || `streaming-${requestedId}`,
+              id: streamedMsgId,
+              clientKey: streamedMsgId,
               conversation_id: requestedId,
               role: "assistant",
               content: streamedContent,
@@ -902,7 +930,7 @@ export const App: React.FC = () => {
             setActiveConversation({
               ...conv,
               mode: convMode,
-              messages: [...(conv.messages || []), assistantMessage],
+              messages: [...serverMsgs, assistantMessage],
             });
           } else {
             setActiveConversation({ ...conv, mode: convMode });
@@ -974,6 +1002,9 @@ export const App: React.FC = () => {
     selectedText?: string,
     selectedMessageId?: string
   ) => {
+    const submitMutexKey =
+      !startNewConversation && activeConversationId ? activeConversationId : "__pending_new__";
+    if (inFlightSubmitRef.current.has(submitMutexKey)) return;
     if (isSendingMessage && !startNewConversation) return;
     if (
       !startNewConversation &&
@@ -982,6 +1013,7 @@ export const App: React.FC = () => {
     ) {
       return;
     }
+    inFlightSubmitRef.current.add(submitMutexKey);
     const requestMode: ChatMode = explicitGithubRepo || githubMode ? "github" : "normal";
     if (requestMode === "github") {
       lastGitHubPromptRef.current = content;
@@ -1083,6 +1115,10 @@ export const App: React.FC = () => {
     activeStreamControllersRef.current.set(streamKey, abortController);
     const activeJobHolder: { current: { job: InspectionJob; seq: number } | null } = { current: null };
     let reconnectingToJob = false;
+    let canonicalAsstId: string | undefined;
+    let activeGenerationId: string | undefined;
+    let streamCompleted = false;
+    const clientRequestId = createClientRequestId();
     const targetProvider = provider || providerStatus?.active_provider;
     const effectiveModel =
       model && !["llm", "nvidia", "ollama", "default", "none"].includes(model.trim().toLowerCase())
@@ -1108,6 +1144,7 @@ export const App: React.FC = () => {
             (requestMode === "github" ? activeRepoContext?.repository_full_name : undefined),
           selectedText,
           selectedMessageId,
+          clientRequestId,
         },
         {
           signal: abortController.signal,
@@ -1132,12 +1169,17 @@ export const App: React.FC = () => {
               return {
                 ...prev,
                 messages: (prev.messages || []).map((m) =>
-                  m.id === asstTempId ? { ...m, repoMeta: meta } : m
+                  matchesStreamAssistant(m, asstTempId, canonicalAsstId, activeGenerationId)
+                    ? { ...m, repoMeta: meta }
+                    : m
                 ),
               };
             });
           },
           onInspectionJob: ({ job, seq }) => {
+            if (job.message_id) {
+              canonicalAsstId = job.message_id;
+            }
             activeJobHolder.current = {
               job,
               seq: Math.max(activeJobHolder.current?.seq ?? 0, seq ?? 0),
@@ -1153,13 +1195,17 @@ export const App: React.FC = () => {
               return {
                 ...prev,
                 messages: (prev.messages || []).map((m) =>
-                  m.id === asstTempId ? { ...m, repoCandidates: evt.candidates } : m
+                  matchesStreamAssistant(m, asstTempId, canonicalAsstId, activeGenerationId)
+                    ? { ...m, repoCandidates: evt.candidates }
+                    : m
                 ),
               };
             });
           },
           onInit: (metadata) => {
             streamConversationId = metadata.id;
+            if (metadata.assistant_message_id) canonicalAsstId = metadata.assistant_message_id;
+            if (metadata.generation_id) activeGenerationId = metadata.generation_id;
             const resolvedMode: ChatMode = metadata.mode ?? requestMode;
             conversationModesRef.current.set(metadata.id, resolvedMode);
             activeStreamControllersRef.current.delete(streamKey);
@@ -1201,7 +1247,12 @@ export const App: React.FC = () => {
                       updated_at: new Date().toISOString(),
                       messages: [
                         { ...optimisticUserMsg, id: effectiveUserMsgId, conversation_id: metadata.id },
-                        { ...optimisticAsstMsg, conversation_id: metadata.id },
+                        {
+                          ...optimisticAsstMsg,
+                          id: canonicalAsstId || optimisticAsstMsg.id,
+                          generation_id: activeGenerationId,
+                          conversation_id: metadata.id,
+                        },
                       ],
                     };
                   }
@@ -1210,11 +1261,21 @@ export const App: React.FC = () => {
                     id: metadata.id,
                     title: metadata.title,
                     mode: resolvedMode,
-                    messages: (prev.messages || []).map((m) => ({
-                      ...m,
-                      id: m.id === userTempId && metadata.user_message_id ? metadata.user_message_id : m.id,
-                      conversation_id: metadata.id,
-                    })),
+                    messages: (prev.messages || []).map((m) => {
+                      if (m.id === userTempId && metadata.user_message_id) {
+                        return { ...m, id: metadata.user_message_id, conversation_id: metadata.id };
+                      }
+                      if (matchesStreamAssistant(m, asstTempId, canonicalAsstId, activeGenerationId)) {
+                        return {
+                          ...m,
+                          clientKey: m.clientKey || asstTempId,
+                          id: canonicalAsstId || m.id,
+                          generation_id: activeGenerationId || m.generation_id,
+                          conversation_id: metadata.id,
+                        };
+                      }
+                      return { ...m, conversation_id: metadata.id };
+                    }),
                   };
                 });
               }
@@ -1236,58 +1297,94 @@ export const App: React.FC = () => {
                   ),
                 ];
               });
-            } else if (metadata.user_message_id) {
+            } else {
               setActiveConversation((prev) => {
                 if (!prev) return prev;
                 return {
                   ...prev,
-                  messages: (prev.messages || []).map((m) =>
-                    m.id === userTempId ? { ...m, id: metadata.user_message_id! } : m
-                  ),
+                  messages: (prev.messages || []).map((m) => {
+                    if (m.id === userTempId && metadata.user_message_id) {
+                      return { ...m, id: metadata.user_message_id };
+                    }
+                    if (matchesStreamAssistant(m, asstTempId, canonicalAsstId, activeGenerationId)) {
+                      return {
+                        ...m,
+                        clientKey: m.clientKey || asstTempId,
+                        id: canonicalAsstId || m.id,
+                        generation_id: activeGenerationId || m.generation_id,
+                      };
+                    }
+                    return m;
+                  }),
                 };
               });
             }
           },
           onAck: (ackData) => {
-            if (ackData.user_message_id) {
-              setActiveConversation((prev) => {
-                if (!prev) return prev;
-                return {
-                  ...prev,
-                  messages: (prev.messages || []).map((m) =>
-                    m.id === userTempId ? { ...m, id: ackData.user_message_id! } : m
-                  ),
-                };
-              });
-            }
+            if (ackData.assistant_message_id) canonicalAsstId = ackData.assistant_message_id;
+            if (ackData.generation_id) activeGenerationId = ackData.generation_id;
+            setActiveConversation((prev) => {
+              if (!prev) return prev;
+              return {
+                ...prev,
+                messages: (prev.messages || []).map((m) => {
+                  if (ackData.user_message_id && m.id === userTempId) {
+                    return { ...m, id: ackData.user_message_id };
+                  }
+                  if (matchesStreamAssistant(m, asstTempId, canonicalAsstId, activeGenerationId)) {
+                    return {
+                      ...m,
+                      clientKey: m.clientKey || asstTempId,
+                      id: canonicalAsstId || m.id,
+                      generation_id: activeGenerationId || m.generation_id,
+                    };
+                  }
+                  return m;
+                }),
+              };
+            });
           },
           onToken: (chunk) => {
+            if (streamCompleted) return;
             const contentKey = streamConversationId || targetConvId || streamKey;
             streamedContentRef.current.set(
               contentKey,
               (streamedContentRef.current.get(contentKey) || "") + chunk
             );
-            if (activeConvIdRef.current !== (streamConversationId || targetConvId || undefined)) return;
+            const expectedConvId = streamConversationId || targetConvId || undefined;
+            if (activeConvIdRef.current !== expectedConvId) return;
             setGenerationState("streaming");
             setWaveState("responding");
             setActiveConversation((prev) => {
               if (!prev) return prev;
               if (streamConversationId && prev.id !== streamConversationId) return prev;
-              const hasAsst = (prev.messages || []).some((m) => m.id === asstTempId);
+              const msgs = prev.messages || [];
+              const hasAsst = msgs.some((m) =>
+                matchesStreamAssistant(m, asstTempId, canonicalAsstId, activeGenerationId)
+              );
               if (hasAsst) {
                 return {
                   ...prev,
-                  messages: (prev.messages || []).map((m) =>
-                    m.id === asstTempId ? { ...m, content: m.content + chunk } : m
+                  messages: msgs.map((m) =>
+                    matchesStreamAssistant(m, asstTempId, canonicalAsstId, activeGenerationId)
+                      ? {
+                          ...m,
+                          clientKey: m.clientKey || asstTempId,
+                          content: m.content + chunk,
+                          status: "streaming",
+                        }
+                      : m
                   ),
                 };
               }
               return {
                 ...prev,
                 messages: [
-                  ...(prev.messages || []),
+                  ...msgs,
                   {
-                    id: asstTempId,
+                    id: canonicalAsstId || asstTempId,
+                    clientKey: asstTempId,
+                    generation_id: activeGenerationId,
                     conversation_id: prev.id,
                     role: "assistant",
                     content: chunk,
@@ -1299,6 +1396,10 @@ export const App: React.FC = () => {
             });
           },
           onDone: (data) => {
+            if (streamCompleted) return;
+            streamCompleted = true;
+            if (data.message_id) canonicalAsstId = data.message_id;
+            if (data.generation_id) activeGenerationId = data.generation_id;
             setLiveStatusDetail(null);
             streamedContentRef.current.delete(streamConversationId || targetConvId || streamKey);
             streamingMessageIdsRef.current.delete(streamConversationId || targetConvId || streamKey);
@@ -1311,7 +1412,8 @@ export const App: React.FC = () => {
                 )
               );
             }
-            if (activeConvIdRef.current !== (streamConversationId || targetConvId || undefined)) return;
+            const expectedConvId = data.conversation_id || streamConversationId || targetConvId || undefined;
+            if (activeConvIdRef.current !== expectedConvId) return;
             setGenerationState("completed");
             setWaveState("idle");
             setTimeout(() => {
@@ -1319,22 +1421,26 @@ export const App: React.FC = () => {
             }, 600);
             setActiveConversation((prev) => {
               if (!prev) return prev;
-              const hasAsst = (prev.messages || []).some((m) => m.id === asstTempId);
-              if (hasAsst) {
-                return {
-                  ...prev,
-                  messages: (prev.messages || []).map((m) => {
-                    if (m.id === asstTempId) {
+              if (expectedConvId && prev.id !== expectedConvId && prev.id !== streamKey) return prev;
+              const msgs = prev.messages || [];
+              const hasAsst = msgs.some((m) =>
+                matchesStreamAssistant(m, asstTempId, canonicalAsstId, activeGenerationId)
+              );
+              const nextMsgs = hasAsst
+                ? msgs.map((m) => {
+                    if (matchesStreamAssistant(m, asstTempId, canonicalAsstId, activeGenerationId)) {
                       return {
                         ...m,
+                        clientKey: m.clientKey || asstTempId,
                         id: data.message_id || m.id,
+                        generation_id: data.generation_id || activeGenerationId || m.generation_id,
                         conversation_id: data.conversation_id || m.conversation_id,
                         content: data.content || m.content,
-                        status: "sent",
+                        status: "sent" as const,
                         created_at: data.created_at || m.created_at,
                       };
                     }
-                    if (data.user_message_id && m.id === userTempId) {
+                    if (data.user_message_id && (m.id === userTempId || m.clientKey === userTempId)) {
                       return {
                         ...m,
                         id: data.user_message_id,
@@ -1342,22 +1448,31 @@ export const App: React.FC = () => {
                       };
                     }
                     return m;
-                  }),
-                };
-              }
+                  })
+                : [
+                    ...msgs,
+                    {
+                      id: data.message_id || asstTempId,
+                      clientKey: asstTempId,
+                      generation_id: data.generation_id || activeGenerationId,
+                      conversation_id: data.conversation_id || prev.id,
+                      role: "assistant" as const,
+                      content: data.content || "",
+                      status: "sent" as const,
+                      created_at: data.created_at || new Date().toISOString(),
+                    },
+                  ];
+              // Guard against duplicate IDs or duplicate clientKeys ever surviving in state
+              const seenMsgKeys = new Set<string>();
+              const dedupedMsgs = nextMsgs.filter((m) => {
+                const key = m.id;
+                if (seenMsgKeys.has(key)) return false;
+                seenMsgKeys.add(key);
+                return true;
+              });
               return {
                 ...prev,
-                messages: [
-                  ...(prev.messages || []),
-                  {
-                    id: data.message_id || asstTempId,
-                    conversation_id: data.conversation_id || prev.id,
-                    role: "assistant",
-                    content: data.content || "",
-                    status: "sent",
-                    created_at: data.created_at || new Date().toISOString(),
-                  },
-                ],
+                messages: dedupedMsgs,
               };
             });
           },
@@ -1391,12 +1506,15 @@ export const App: React.FC = () => {
             }, 2500);
             setActiveConversation((prev) => {
               if (!prev) return prev;
-              const hasAsst = (prev.messages || []).some((m) => m.id === asstTempId);
+              const msgs = prev.messages || [];
+              const hasAsst = msgs.some((m) =>
+                matchesStreamAssistant(m, asstTempId, canonicalAsstId, activeGenerationId)
+              );
               if (hasAsst) {
                 return {
                   ...prev,
-                  messages: (prev.messages || []).map((m) =>
-                    m.id === asstTempId
+                  messages: msgs.map((m) =>
+                    matchesStreamAssistant(m, asstTempId, canonicalAsstId, activeGenerationId)
                       ? {
                           ...m,
                           status: "error",
@@ -1411,9 +1529,11 @@ export const App: React.FC = () => {
               return {
                 ...prev,
                 messages: [
-                  ...(prev.messages || []),
+                  ...msgs,
                   {
-                    id: asstTempId,
+                    id: canonicalAsstId || asstTempId,
+                    clientKey: asstTempId,
+                    generation_id: activeGenerationId,
                     conversation_id: prev.id,
                     role: "assistant",
                     content: "",
@@ -1490,12 +1610,14 @@ export const App: React.FC = () => {
             activeSelectionVersionRef.current !== selectionVersionAtStart ||
             (streamConversationId && prev.id !== streamConversationId)
           ) return prev;
-          const hasAsst = (prev.messages || []).some((m) => m.id === asstTempId);
+          const hasAsst = (prev.messages || []).some((m) =>
+            matchesStreamAssistant(m, asstTempId, canonicalAsstId, activeGenerationId)
+          );
           if (hasAsst) {
             return {
               ...prev,
               messages: (prev.messages || []).map((m) =>
-                m.id === asstTempId
+                matchesStreamAssistant(m, asstTempId, canonicalAsstId, activeGenerationId)
                   ? {
                       ...m,
                       status: "error",
@@ -1512,7 +1634,8 @@ export const App: React.FC = () => {
             messages: [
               ...(prev.messages || []),
               {
-                id: asstTempId,
+                id: canonicalAsstId || asstTempId,
+                clientKey: asstTempId,
                 conversation_id: prev.id,
                 role: "assistant",
                 content: "",
@@ -1527,6 +1650,7 @@ export const App: React.FC = () => {
         });
       }
     } finally {
+      inFlightSubmitRef.current.delete(submitMutexKey);
       activeStreamControllersRef.current.delete(streamKey);
       if (streamConversationId) activeStreamControllersRef.current.delete(streamConversationId);
       streamedContentRef.current.delete(streamKey);
@@ -1586,13 +1710,17 @@ export const App: React.FC = () => {
     diffContext?: string
   ) => {
     const targetConvId = activeConversationId;
-    if (!targetConvId || activeStreamControllersRef.current.has(targetConvId)) return;
+    if (!targetConvId || inFlightSubmitRef.current.has(targetConvId) || activeStreamControllersRef.current.has(targetConvId)) return;
+    inFlightSubmitRef.current.add(targetConvId);
 
     const targetMsgObj = messageId
       ? activeConversation?.messages?.find((m) => m.id === messageId)
       : activeConversation?.messages?.filter((m) => m.role === "assistant").pop();
     const targetMsgId = targetMsgObj?.id;
-    if (!targetMsgId) return;
+    if (!targetMsgId) {
+      inFlightSubmitRef.current.delete(targetConvId);
+      return;
+    }
 
     const requestMode: ChatMode = githubMode ? "github" : "normal";
     setLiveStatusDetail(null);
@@ -1643,6 +1771,7 @@ export const App: React.FC = () => {
           mode: requestMode,
           githubMode: requestMode === "github",
           githubRepo: requestMode === "github" ? activeRepoContext?.repository_full_name : undefined,
+          clientRequestId: createClientRequestId(),
         },
         {
           signal: abortController.signal,
@@ -1815,6 +1944,7 @@ export const App: React.FC = () => {
         });
       }
     } finally {
+      inFlightSubmitRef.current.delete(targetConvId);
       activeStreamControllersRef.current.delete(targetConvId);
       if (abortControllerRef.current === abortController) {
         abortControllerRef.current = null;
@@ -1836,15 +1966,27 @@ export const App: React.FC = () => {
     onSaved?: () => void
   ) => {
     const targetConvId = activeConversationId;
-    if (!targetConvId || isSendingMessage || activeStreamControllersRef.current.has(targetConvId)) {
+    if (
+      !targetConvId ||
+      inFlightSubmitRef.current.has(targetConvId) ||
+      isSendingMessage ||
+      activeStreamControllersRef.current.has(targetConvId)
+    ) {
+      return;
+    }
+    inFlightSubmitRef.current.add(targetConvId);
+
+    const conv = activeConversation;
+    if (!conv || !conv.messages) {
+      inFlightSubmitRef.current.delete(targetConvId);
       return;
     }
 
-    const conv = activeConversation;
-    if (!conv || !conv.messages) return;
-
     const targetIdx = conv.messages.findIndex((m) => m.id === messageId);
-    if (targetIdx === -1) return;
+    if (targetIdx === -1) {
+      inFlightSubmitRef.current.delete(targetConvId);
+      return;
+    }
 
     const previousConv = conv;
 
@@ -1919,6 +2061,7 @@ export const App: React.FC = () => {
           mode: requestMode,
           githubMode: requestMode === "github",
           githubRepo: requestMode === "github" ? activeRepoContext?.repository_full_name : undefined,
+          clientRequestId: createClientRequestId(),
         },
         {
           signal: abortController.signal,
@@ -2100,6 +2243,7 @@ export const App: React.FC = () => {
         throw err;
       }
     } finally {
+      inFlightSubmitRef.current.delete(targetConvId);
       activeStreamControllersRef.current.delete(targetConvId);
       if (abortControllerRef.current === abortController) {
         abortControllerRef.current = null;

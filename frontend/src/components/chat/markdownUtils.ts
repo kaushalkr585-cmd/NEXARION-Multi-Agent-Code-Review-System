@@ -80,7 +80,9 @@ const LANGUAGE_MAP: Record<string, LanguageInfo> = {
 };
 
 export function normalizeCodeLanguage(rawLang?: string): LanguageInfo {
-  const rawToken = (rawLang || "").trim().split(/\s+/)[0].replace(/^language-/, "");
+  const firstWord = (rawLang || "").trim().split(/\s+/)[0].replace(/^language-/, "");
+  const colonIdx = firstWord.indexOf(":");
+  const rawToken = colonIdx > 0 ? firstWord.slice(0, colonIdx) : firstWord;
   const clean = rawToken.toLowerCase();
   if (!clean) {
     return { id: "plaintext", label: "Code" };
@@ -93,6 +95,91 @@ export function normalizeCodeLanguage(rawLang?: string): LanguageInfo {
     id: clean,
     label: rawToken,
   };
+}
+
+const LANG_EXTENSION_MAP: Record<string, string> = {
+  python: "py",
+  javascript: "js",
+  typescript: "ts",
+  java: "java",
+  cpp: "cpp",
+  c: "c",
+  csharp: "cs",
+  sql: "sql",
+  bash: "sh",
+  powershell: "ps1",
+  json: "json",
+  yaml: "yml",
+  xml: "html",
+  css: "css",
+  scss: "scss",
+  less: "less",
+  go: "go",
+  rust: "rs",
+  ruby: "rb",
+  php: "php",
+  swift: "swift",
+  kotlin: "kt",
+  r: "r",
+  lua: "lua",
+  perl: "pl",
+  markdown: "md",
+  diff: "patch",
+  dockerfile: "Dockerfile",
+  graphql: "graphql",
+  ini: "ini",
+  makefile: "Makefile",
+  plaintext: "txt",
+};
+
+const KNOWN_FILE_PATH_RE =
+  /^(?:[A-Za-z0-9._-]+\/)*[A-Za-z0-9._-]+\.(?:py|ts|tsx|js|jsx|mjs|cjs|json|ya?ml|css|scss|less|html?|xml|svg|sql|sh|bash|ps1|go|rs|rb|php|java|c|cpp|h|hpp|cs|kt|swift|md|toml|ini|env|lock|txt|diff|patch)$/;
+
+/**
+ * Extracts an optional repository-relative file path from the code fence info string
+ * or first header comment line, and computes a sensible default filename for downloads.
+ */
+export function detectCodeFileInfo(
+  rawLang?: string,
+  code?: string
+): { filePath: string | null; downloadFilename: string } {
+  const langInfo = normalizeCodeLanguage(rawLang);
+  let detectedPath: string | null = null;
+
+  const trimmedLang = (rawLang || "").trim().replace(/^language-/, "");
+  const colonMatch = trimmedLang.match(/^[^:\s]+:([^\s]+)$/);
+  if (colonMatch && KNOWN_FILE_PATH_RE.test(colonMatch[1])) {
+    detectedPath = colonMatch[1];
+  }
+
+  if (!detectedPath && code) {
+    const lines = code.split(/\r?\n/, 3);
+    for (let idx = 0; idx < Math.min(lines.length, 2); idx++) {
+      const line = lines[idx].trim();
+      if (!line) continue;
+      const commentMatch = line.match(
+        /^(?:\/\/|#|\/\*|<!--|--)\s*(?:file:\s*)?([^\s*<>]+?)(?:\s*\*\/|\s*-->)?$/i
+      );
+      if (commentMatch) {
+        const candidate = commentMatch[1].replace(/^["'`]|["'`]$/g, "");
+        if (KNOWN_FILE_PATH_RE.test(candidate)) {
+          detectedPath = candidate;
+        }
+      }
+      break;
+    }
+  }
+
+  if (detectedPath) {
+    const parts = detectedPath.split("/");
+    const basename = parts[parts.length - 1] || detectedPath;
+    return { filePath: detectedPath, downloadFilename: basename };
+  }
+
+  const ext = LANG_EXTENSION_MAP[langInfo.id] || "txt";
+  const downloadFilename =
+    ext === "Dockerfile" || ext === "Makefile" ? ext : `snippet.${ext}`;
+  return { filePath: null, downloadFilename };
 }
 
 export interface CodeBlockLineAnalysis {
@@ -166,21 +253,24 @@ export function sanitizeLinkHref(href?: string): string | undefined {
   return undefined;
 }
 
-function findFenceMatch(line: string): { char: "`" | "~"; len: number; rest: string } | null {
-  const match = line.match(/^[ ]{0,3}(`{3,}|~{3,})(.*)$/);
+function findFenceMatch(
+  line: string
+): { indent: string; char: "`" | "~"; len: number; rest: string } | null {
+  const match = line.match(/^([ ]{0,8})(`{3,}|~{3,})(.*)$/);
   if (!match) return null;
-  const fence = match[1];
+  const indent = match[1] || "";
+  const fence = match[2];
   const char = fence[0] as "`" | "~";
-  const rest = match[2] || "";
+  const rest = match[3] || "";
   if (char === "`" && rest.includes("`")) {
     // CommonMark forbids backticks in info strings for backtick fences
     return null;
   }
-  return { char, len: fence.length, rest };
+  return { indent, char, len: fence.length, rest };
 }
 
 function isClosingFence(line: string, char: "`" | "~", minLen: number): boolean {
-  const match = line.match(/^[ ]{0,3}(`{3,}|~{3,})[ \t]*$/);
+  const match = line.match(/^[ ]{0,8}(`{3,}|~{3,})[ \t]*$/);
   if (!match) return false;
   return match[1][0] === char && match[1].length >= minLen;
 }
@@ -412,7 +502,7 @@ export function preprocessMarkdown(raw: string, isStreaming = false): string {
   const outputChunks: string[] = [];
   let proseBuffer: string[] = [];
   let codeBuffer: string[] = [];
-  let activeFence: { char: "`" | "~"; len: number } | null = null;
+  let activeFence: { indent: string; char: "`" | "~"; len: number } | null = null;
 
   const flushProse = () => {
     if (proseBuffer.length === 0) return;
@@ -427,7 +517,7 @@ export function preprocessMarkdown(raw: string, isStreaming = false): string {
       const fence = findFenceMatch(line);
       if (fence) {
         flushProse();
-        activeFence = { char: fence.char, len: fence.len };
+        activeFence = { indent: fence.indent, char: fence.char, len: fence.len };
         codeBuffer = [line];
       } else {
         proseBuffer.push(line);
@@ -446,7 +536,7 @@ export function preprocessMarkdown(raw: string, isStreaming = false): string {
 
   if (activeFence && codeBuffer.length > 0) {
     // Close open code fences temporarily while streaming so code blocks do not flicker
-    codeBuffer.push(activeFence.char.repeat(activeFence.len));
+    codeBuffer.push(`${activeFence.indent}${activeFence.char.repeat(activeFence.len)}`);
     outputChunks.push(codeBuffer.join("\n"));
   }
 

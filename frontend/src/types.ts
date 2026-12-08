@@ -170,6 +170,7 @@ export interface InspectionJob {
 export interface Message {
   id: string;
   clientKey?: string;
+  generation_id?: string;
   conversation_id: string;
   role: "user" | "assistant" | "system";
   content: string;

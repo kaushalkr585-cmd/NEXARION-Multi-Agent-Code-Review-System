@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type {
   Attachment,
   Conversation,
@@ -35,7 +35,7 @@ import {
   PrIcon,
   StopSquareIcon,
 } from "../icons/Icons";
-import { MarkdownContent } from "./MarkdownContent";
+import { MarkdownCodeActionContext, MarkdownContent } from "./MarkdownContent";
 import { MessageActionToolbar } from "./MessageActionToolbar";
 import type { SelectedModel } from "./ModelSelector";
 import { getPersonalizedGreeting } from "./greetings";
@@ -820,6 +820,34 @@ export const AIConversationWorkspace: React.FC<AIConversationWorkspaceProps> = R
     }
   };
 
+  const handleCodeBlockAction = useCallback(
+    (
+      action: "explain" | "debug",
+      info: { language: string; code: string; filePath?: string | null }
+    ) => {
+      if (isSending) return;
+      const filePart = info.filePath ? ` (${info.filePath})` : "";
+      const clippedCode =
+        info.code.length > 10000 ? `${info.code.slice(0, 10000)}\n...` : info.code;
+      const langTag = info.language.toLowerCase().replace(/[^a-z0-9_+-]/g, "") || "";
+      const prompt =
+        action === "explain"
+          ? `Explain what this ${info.language}${filePart} code does step by step:\n\n\`\`\`${langTag}\n${clippedCode}\n\`\`\``
+          : `Analyze and debug this ${info.language}${filePart} code. Point out bugs, edge cases, or security risks and provide a corrected version:\n\n\`\`\`${langTag}\n${clippedCode}\n\`\`\``;
+      wasJustSubmittedRef.current = true;
+      void onSendMessage(prompt, undefined, selectedModel.provider, selectedModel.model);
+    },
+    [isSending, onSendMessage, selectedModel.provider, selectedModel.model]
+  );
+
+  const codeActionContextValue = useMemo(
+    () => ({
+      onCodeAction: handleCodeBlockAction,
+      isStreaming: isSending,
+    }),
+    [handleCodeBlockAction, isSending]
+  );
+
   const handleRegenerate = useCallback(
     async (messageId: string) => {
       if (isSending) return;
@@ -1058,6 +1086,7 @@ export const AIConversationWorkspace: React.FC<AIConversationWorkspaceProps> = R
             onScroll={handleScroll}
             className={`chat-conversation nx-chat-scroll-container flex-1 min-h-0 min-w-0 overflow-y-auto overflow-x-hidden overscroll-y-contain overscroll-contain ${CHAT_HORIZONTAL_PADDING_CLASS} py-3.5 sm:py-6`}
           >
+            <MarkdownCodeActionContext.Provider value={codeActionContextValue}>
             <div ref={messagesContentRef} className={`${CHAT_COLUMN_CONTAINER_CLASS} space-y-5 sm:space-y-6`}>
               {messages.map((msg, idx) => {
                 const msgKey = msg.clientKey || msg.id;
@@ -1366,6 +1395,7 @@ export const AIConversationWorkspace: React.FC<AIConversationWorkspaceProps> = R
                 aria-hidden="true"
               />
             </div>
+            </MarkdownCodeActionContext.Provider>
           </div>
         )}
 
@@ -1802,6 +1832,7 @@ const AssistantMessageItem = React.memo(
       const hasContent = Boolean(message.content && message.content.trim().length > 0);
       const hasCandidates = Boolean(message.repoCandidates && message.repoCandidates.length > 0);
       const hasInspectionJob = Boolean(message.inspectionJob);
+      const useCardSurface = isError || hasInspectionJob || hasCandidates;
 
       return (
         <div
@@ -1840,10 +1871,12 @@ const AssistantMessageItem = React.memo(
             ) : (
               <div
                 ref={contentRef}
-                className={`chat-message-content select-text px-3 py-2.5 sm:px-4 sm:py-3 md:px-4 md:py-3.5 lg:px-5 lg:py-4 rounded-2xl text-[14.5px] md:text-[15.25px] leading-[1.65] md:leading-[1.68] rounded-tl-sm min-w-0 w-full max-w-full ${
+                className={`chat-message-content select-text min-w-0 w-full max-w-full ${
                   isError
-                    ? "bg-red-950/20 text-neutral-200 border border-red-500/30"
-                    : "bg-[#0B0B0D]/90 text-neutral-200 border border-white/[0.11]"
+                    ? "px-3.5 py-3 sm:px-4 sm:py-3.5 rounded-2xl rounded-tl-sm text-[14.5px] md:text-[15.25px] leading-[1.65] bg-red-950/20 text-neutral-200 border border-red-500/30"
+                    : useCardSurface
+                    ? "px-3 py-2.5 sm:px-4 sm:py-3 md:px-4 md:py-3.5 lg:px-5 lg:py-4 rounded-2xl rounded-tl-sm text-[14.5px] md:text-[15.25px] leading-[1.65] md:leading-[1.68] bg-[#0B0B0D]/90 text-neutral-200 border border-white/[0.11]"
+                    : "pt-0.5 text-[15px] md:text-[15.5px] leading-[1.7] text-neutral-100"
                 }`}
               >
                 {message.repoMeta && (

@@ -197,8 +197,23 @@ async function request<T>(endpoint: string, options: RequestInit = {}): Promise<
 export async function readSSEStream(
   response: Response,
   callbacks: {
-    onInit?: (metadata: { id: string; title: string; mode?: ChatMode; user_message_id?: string }) => void;
-    onAck?: (data: { conversation_id: string; mode?: ChatMode; user_message_id?: string }) => void;
+    onInit?: (metadata: {
+      id: string;
+      title: string;
+      mode?: ChatMode;
+      user_message_id?: string;
+      generation_id?: string;
+      assistant_message_id?: string;
+      deduplicated?: boolean;
+    }) => void;
+    onAck?: (data: {
+      conversation_id: string;
+      mode?: ChatMode;
+      user_message_id?: string;
+      generation_id?: string;
+      assistant_message_id?: string;
+      deduplicated?: boolean;
+    }) => void;
     onStatus?: (evt: { stage: string; detail: string }) => void;
     onRepoSelect?: (evt: { candidates: GitHubRepo[]; message: string }) => void;
     onRepoMeta?: (evt: { repository: string; branch: string; commit_sha?: string | null }) => void;
@@ -209,9 +224,11 @@ export async function readSSEStream(
       conversation_id: string;
       message_id: string;
       user_message_id?: string;
+      generation_id?: string;
       mode?: ChatMode;
       content: string;
       created_at: string;
+      deduplicated?: boolean;
       metrics?: { ttft_ms?: number; total_ms?: number; chunks?: number; retries?: number; fallback_used?: boolean };
     }) => void;
     onError?: (err: StreamError) => void;
@@ -227,8 +244,11 @@ export async function readSSEStream(
   const decoder = new TextDecoder("utf-8");
   let buffer = "";
   let sawTerminalEvent = false;
+  let doneHandled = false;
+  let errorHandled = false;
   let idleTimedOut = false;
   let idleTimer: ReturnType<typeof setTimeout> | null = null;
+  const seenEventIds = new Set<string>();
   const idleMs = callbacks.idleTimeoutMs ?? 45000;
 
   const clearIdleTimer = () => {
@@ -255,6 +275,7 @@ export async function readSSEStream(
   const processBlock = (block: string): "continue" | "stop" => {
     if (!block.trim()) return "continue";
     let eventType = "message";
+    let eventId = "";
     const dataLines: string[] = [];
 
     for (const rawLine of block.split(/\r?\n/)) {
@@ -262,11 +283,20 @@ export async function readSSEStream(
         // SSE heartbeat / comment line
         continue;
       }
-      if (rawLine.startsWith("event:")) {
+      if (rawLine.startsWith("id:")) {
+        eventId = rawLine.slice(3).trim();
+      } else if (rawLine.startsWith("event:")) {
         eventType = rawLine.slice(6).trim();
       } else if (rawLine.startsWith("data:")) {
         dataLines.push(rawLine.slice(5).trimStart());
       }
+    }
+
+    if (eventId) {
+      if (seenEventIds.has(eventId)) {
+        return "continue";
+      }
+      seenEventIds.add(eventId);
     }
 
     const dataStr = dataLines.join("\n").trim();
@@ -313,14 +343,19 @@ export async function readSSEStream(
       } else if (eventType === "heartbeat" && callbacks.onHeartbeat) {
         callbacks.onHeartbeat(parsed);
       } else if (eventType === "token" && callbacks.onToken) {
-        if (typeof parsed.chunk === "string" && parsed.chunk.length > 0) {
+        if (!doneHandled && !errorHandled && typeof parsed.chunk === "string" && parsed.chunk.length > 0) {
           callbacks.onToken(parsed.chunk);
         }
       } else if (eventType === "done") {
         sawTerminalEvent = true;
+        if (doneHandled) return "stop";
+        doneHandled = true;
         if (callbacks.onDone) callbacks.onDone(parsed);
+        return "stop";
       } else if (eventType === "error") {
         sawTerminalEvent = true;
+        if (errorHandled || doneHandled) return "stop";
+        errorHandled = true;
         const friendly: StreamError = {
           error_code: parsed.error_code || "ERROR",
           user_message: sanitizeErrorMessage(parsed.user_message || parsed.detail || ""),
@@ -616,10 +651,26 @@ export const conversationApi = {
       githubRepo?: string;
       selectedText?: string;
       selectedMessageId?: string;
+      clientRequestId?: string;
     },
     callbacks: {
-      onInit?: (metadata: { id: string; title: string; mode?: ChatMode; user_message_id?: string }) => void;
-      onAck?: (data: { conversation_id: string; mode?: ChatMode; user_message_id?: string }) => void;
+      onInit?: (metadata: {
+        id: string;
+        title: string;
+        mode?: ChatMode;
+        user_message_id?: string;
+        generation_id?: string;
+        assistant_message_id?: string;
+        deduplicated?: boolean;
+      }) => void;
+      onAck?: (data: {
+        conversation_id: string;
+        mode?: ChatMode;
+        user_message_id?: string;
+        generation_id?: string;
+        assistant_message_id?: string;
+        deduplicated?: boolean;
+      }) => void;
       onStatus?: (evt: { stage: string; detail: string }) => void;
       onRepoSelect?: (evt: { candidates: GitHubRepo[]; message: string }) => void;
       onRepoMeta?: (evt: { repository: string; branch: string; commit_sha?: string | null }) => void;
@@ -630,9 +681,11 @@ export const conversationApi = {
         conversation_id: string;
         message_id: string;
         user_message_id?: string;
+        generation_id?: string;
         mode?: ChatMode;
         content: string;
         created_at: string;
+        deduplicated?: boolean;
         metrics?: { ttft_ms?: number; total_ms?: number; chunks?: number };
       }) => void;
       onError?: (err: StreamError) => void;
@@ -665,6 +718,7 @@ export const conversationApi = {
           github_repo: payload.githubRepo || undefined,
           selected_text: payload.selectedText || undefined,
           selected_message_id: payload.selectedMessageId || undefined,
+          client_request_id: payload.clientRequestId || undefined,
         })
       : JSON.stringify({
           initial_message: payload.content,
@@ -675,6 +729,7 @@ export const conversationApi = {
           mode: effectiveMode,
           github_mode: effectiveMode === "github",
           github_repo: payload.githubRepo || undefined,
+          client_request_id: payload.clientRequestId || undefined,
         });
 
     const response = await fetch(endpoint, {
@@ -718,6 +773,7 @@ export const conversationApi = {
       mode?: ChatMode;
       githubMode?: boolean;
       githubRepo?: string;
+      clientRequestId?: string;
     },
     callbacks: {
       onStatus?: (evt: { stage: string; detail: string }) => void;
@@ -729,9 +785,11 @@ export const conversationApi = {
       onDone?: (data: {
         conversation_id: string;
         message_id: string;
+        generation_id?: string;
         mode?: ChatMode;
         content: string;
         created_at: string;
+        deduplicated?: boolean;
         metrics?: { ttft_ms?: number; total_ms?: number; chunks?: number };
       }) => void;
       onError?: (err: StreamError) => void;
@@ -759,6 +817,7 @@ export const conversationApi = {
         mode: effectiveMode,
         github_mode: effectiveMode === "github",
         github_repo: payload.githubRepo || undefined,
+        client_request_id: payload.clientRequestId || undefined,
       }),
       signal: callbacks.signal,
     });
@@ -830,10 +889,26 @@ export const conversationApi = {
       mode?: ChatMode;
       githubMode?: boolean;
       githubRepo?: string;
+      clientRequestId?: string;
     },
     callbacks: {
-      onInit?: (metadata: { id: string; title: string; mode?: ChatMode; user_message_id?: string }) => void;
-      onAck?: (data: { conversation_id: string; mode?: ChatMode; user_message_id?: string }) => void;
+      onInit?: (metadata: {
+        id: string;
+        title: string;
+        mode?: ChatMode;
+        user_message_id?: string;
+        generation_id?: string;
+        assistant_message_id?: string;
+        deduplicated?: boolean;
+      }) => void;
+      onAck?: (data: {
+        conversation_id: string;
+        mode?: ChatMode;
+        user_message_id?: string;
+        generation_id?: string;
+        assistant_message_id?: string;
+        deduplicated?: boolean;
+      }) => void;
       onStatus?: (evt: { stage: string; detail: string }) => void;
       onRepoSelect?: (evt: { candidates: GitHubRepo[]; message: string }) => void;
       onRepoMeta?: (evt: { repository: string; branch: string; commit_sha?: string | null }) => void;
@@ -844,9 +919,11 @@ export const conversationApi = {
         conversation_id: string;
         message_id: string;
         user_message_id?: string;
+        generation_id?: string;
         mode?: ChatMode;
         content: string;
         created_at: string;
+        deduplicated?: boolean;
         metrics?: { ttft_ms?: number; total_ms?: number; chunks?: number };
       }) => void;
       onError?: (err: StreamError) => void;
@@ -878,6 +955,7 @@ export const conversationApi = {
           mode: effectiveMode,
           github_mode: effectiveMode === "github",
           github_repo: payload.githubRepo || undefined,
+          client_request_id: payload.clientRequestId || undefined,
         }),
         signal: callbacks.signal,
       }

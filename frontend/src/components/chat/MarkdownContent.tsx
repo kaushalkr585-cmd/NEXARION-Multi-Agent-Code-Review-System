@@ -7,10 +7,18 @@ import rehypeKatex from "rehype-katex";
 import hljs from "highlight.js/lib/common";
 import dockerfileLang from "highlight.js/lib/languages/dockerfile";
 import powershellLang from "highlight.js/lib/languages/powershell";
-import { CheckIcon, CopyIcon, WrapTextIcon } from "../icons/Icons";
+import {
+  CheckIcon,
+  CopyIcon,
+  DownloadIcon,
+  FileCodeIcon,
+  SparkleIcon,
+  WrapTextIcon,
+} from "../icons/Icons";
 import {
   analyzeCodeBlockLines,
   analyzeTableFromHast,
+  detectCodeFileInfo,
   extractCodeBlockFromHast,
   normalizeCodeLanguage,
   preprocessMarkdown,
@@ -18,6 +26,16 @@ import {
   splitMarkdownBlocks,
   type HastLikeNode,
 } from "./markdownUtils";
+
+export interface MarkdownCodeActionHandler {
+  onCodeAction?: (
+    action: "explain" | "debug",
+    info: { language: string; code: string; filePath?: string | null }
+  ) => void;
+  isStreaming?: boolean;
+}
+
+export const MarkdownCodeActionContext = createContext<MarkdownCodeActionHandler>({});
 
 const TableHeadersContext = createContext<string[]>([]);
 const IsTableHeadContext = createContext<boolean>(false);
@@ -51,10 +69,17 @@ export const CodeBlock: React.FC<{ language: string; code: string }> = React.mem
   ({ language, code }) => {
     const [copied, setCopied] = useState(false);
     const [wrapOverride, setWrapOverride] = useState<boolean | null>(null);
+    const [showLineNumbers, setShowLineNumbers] = useState(false);
+    const codeActionCtx = useContext(MarkdownCodeActionContext);
 
     const { id: langId, label: langLabel } = useMemo(
       () => normalizeCodeLanguage(language),
       [language]
+    );
+
+    const fileInfo = useMemo(
+      () => detectCodeFileInfo(language, code),
+      [language, code]
     );
 
     const lineAnalysis = useMemo(
@@ -62,6 +87,7 @@ export const CodeBlock: React.FC<{ language: string; code: string }> = React.mem
       [langId, code]
     );
     const isWrapped = wrapOverride ?? lineAnalysis.defaultWrapped;
+    const effectiveLineNumbers = showLineNumbers && !isWrapped && lineAnalysis.lineCount >= 2;
 
     const highlightedHtml = useMemo(() => {
       if (!code || langId === "plaintext" || !hljs.getLanguage(langId)) {
@@ -73,6 +99,23 @@ export const CodeBlock: React.FC<{ language: string; code: string }> = React.mem
         return null;
       }
     }, [code, langId]);
+
+    const handleDownloadCode = (e: React.MouseEvent) => {
+      e.stopPropagation();
+      try {
+        const blob = new Blob([code], { type: "text/plain;charset=utf-8" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = fileInfo.downloadFilename;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      } catch (err) {
+        console.error("Failed to download code snippet:", err);
+      }
+    };
 
     const handleCopyCode = async (e: React.MouseEvent) => {
       e.stopPropagation();
@@ -102,11 +145,78 @@ export const CodeBlock: React.FC<{ language: string; code: string }> = React.mem
         data-ask-nexarion-ignore="true"
         className="nx-code-block my-3.5 rounded-xl overflow-hidden border border-white/12 bg-[#070709] font-mono text-xs shadow-sm w-full max-w-full min-w-0"
       >
-        <div className="flex items-center justify-between gap-2 px-3 sm:px-4 py-1.5 sm:py-2 bg-white/[0.04] border-b border-white/10 text-neutral-300 text-xs select-none min-w-0">
-          <span className="font-mono font-medium tracking-wide text-neutral-300 text-[11.5px] truncate">
-            {langLabel}
-          </span>
-          <div className="flex items-center gap-1.5 flex-shrink-0">
+        <div className="flex flex-wrap items-center justify-between gap-1.5 sm:gap-2 px-3 sm:px-4 py-1.5 sm:py-2 bg-white/[0.04] border-b border-white/10 text-neutral-300 text-xs select-none min-w-0">
+          <div className="flex items-center gap-2 min-w-0 max-w-full">
+            <span className="font-mono font-medium tracking-wide text-neutral-300 text-[11.5px] flex-shrink-0">
+              {langLabel}
+            </span>
+            {fileInfo.filePath && (
+              <span
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white/[0.06] border border-white/10 text-neutral-200 text-[11px] font-mono truncate max-w-[180px] sm:max-w-[300px]"
+                title={fileInfo.filePath}
+              >
+                <FileCodeIcon className="w-3 h-3 text-neutral-400 flex-shrink-0" />
+                <span className="truncate">{fileInfo.filePath}</span>
+              </span>
+            )}
+          </div>
+          <div className="flex items-center gap-1 sm:gap-1.5 flex-shrink-0 ml-auto">
+            {codeActionCtx.onCodeAction && !codeActionCtx.isStreaming && code.trim().length > 0 && (
+              <>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    codeActionCtx.onCodeAction?.("explain", {
+                      language: langLabel,
+                      code,
+                      filePath: fileInfo.filePath,
+                    });
+                  }}
+                  aria-label="Explain code"
+                  title="Ask Nexarion to explain this code"
+                  className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] text-neutral-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
+                >
+                  <SparkleIcon className="w-3 h-3 text-neutral-400" />
+                  <span>Explain</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    codeActionCtx.onCodeAction?.("debug", {
+                      language: langLabel,
+                      code,
+                      filePath: fileInfo.filePath,
+                    });
+                  }}
+                  aria-label="Debug code"
+                  title="Ask Nexarion to review and debug this code"
+                  className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] text-neutral-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
+                >
+                  <span>Debug</span>
+                </button>
+              </>
+            )}
+            {!isWrapped && lineAnalysis.lineCount >= 2 && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setShowLineNumbers((prev) => !prev);
+                }}
+                aria-pressed={effectiveLineNumbers}
+                aria-label={effectiveLineNumbers ? "Hide line numbers" : "Show line numbers"}
+                title={effectiveLineNumbers ? "Hide line numbers" : "Show line numbers"}
+                className={`hidden sm:inline-flex items-center px-1.5 py-0.5 rounded-md text-[11px] flex-shrink-0 transition-colors cursor-pointer ${
+                  effectiveLineNumbers
+                    ? "text-white bg-white/15 font-medium"
+                    : "text-neutral-400 hover:text-white hover:bg-white/10"
+                }`}
+              >
+                #
+              </button>
+            )}
             {lineAnalysis.hasLongLines && (
               <button
                 type="button"
@@ -125,6 +235,17 @@ export const CodeBlock: React.FC<{ language: string; code: string }> = React.mem
               >
                 <WrapTextIcon className="w-3.5 h-3.5" />
                 <span>{isWrapped ? "Wrapped" : "Wrap"}</span>
+              </button>
+            )}
+            {code.trim().length > 0 && (
+              <button
+                type="button"
+                onClick={handleDownloadCode}
+                aria-label={`Download ${fileInfo.downloadFilename}`}
+                title={`Download ${fileInfo.downloadFilename}`}
+                className="flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[11px] text-neutral-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer flex-shrink-0"
+              >
+                <DownloadIcon className="w-3.5 h-3.5" />
               </button>
             )}
             <button
@@ -160,22 +281,34 @@ export const CodeBlock: React.FC<{ language: string; code: string }> = React.mem
               : "overflow-x-auto overscroll-x-contain whitespace-pre"
           }`}
         >
-          {highlightedHtml !== null ? (
-            <code
-              className={`hljs language-${langId} select-text block ${
-                isWrapped ? "w-full max-w-full min-w-0" : "w-max min-w-full"
-              }`}
-              dangerouslySetInnerHTML={{ __html: highlightedHtml }}
-            />
-          ) : (
-            <code
-              className={`select-text block ${
-                isWrapped ? "w-full max-w-full min-w-0" : "w-max min-w-full"
-              }`}
-            >
-              {code}
-            </code>
-          )}
+          <div className={effectiveLineNumbers ? "flex items-start min-w-full w-max" : "contents"}>
+            {effectiveLineNumbers && (
+              <div
+                aria-hidden="true"
+                className="select-none pr-3.5 mr-3.5 border-r border-white/10 text-right text-neutral-500/75 flex-shrink-0"
+              >
+                {Array.from({ length: lineAnalysis.lineCount }, (_, idx) => (
+                  <div key={idx}>{idx + 1}</div>
+                ))}
+              </div>
+            )}
+            {highlightedHtml !== null ? (
+              <code
+                className={`hljs language-${langId} select-text block ${
+                  isWrapped ? "w-full max-w-full min-w-0" : "w-max min-w-full flex-1"
+                }`}
+                dangerouslySetInnerHTML={{ __html: highlightedHtml }}
+              />
+            ) : (
+              <code
+                className={`select-text block ${
+                  isWrapped ? "w-full max-w-full min-w-0" : "w-max min-w-full flex-1"
+                }`}
+              >
+                {code}
+              </code>
+            )}
+          </div>
         </pre>
       </div>
     );

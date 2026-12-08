@@ -38,7 +38,7 @@ from code_review.analysis.document_processor import (
     DocumentValidationError,
 )
 from code_review.config import get_settings
-from code_review.db.database import get_db, get_session_factory
+from code_review.db.database import ensure_message_tracking_columns, get_db, get_session_factory
 from code_review.db.models import (
     AttachmentRecord,
     ConversationRecord,
@@ -227,6 +227,7 @@ def _to_detail_response(conversation: ConversationRecord) -> ConversationDetailR
                 role=m.role,
                 content=m.content,
                 feedback=m.feedback,
+                generation_id=getattr(m, "generation_id", None),
                 created_at=m.created_at,
                 attachments=[AttachmentResponse.model_validate(att) for att in m.attachments],
             )
@@ -1974,6 +1975,7 @@ def edit_message_stream(
         request=request,
         defer_user_memory_index=True,
         stage_timings_ms={"auth_db_ms": auth_db_ms, "memory_ms": memory_ms},
+        client_request_id=(payload.client_request_id or "").strip() or None,
     )
 
 
@@ -1986,6 +1988,7 @@ def send_message_stream(
     user: Annotated[UserRecord | None, Depends(get_current_user_optional)],
 ) -> StreamingResponse:
     t_setup0 = time.perf_counter()
+    ensure_message_tracking_columns(db.get_bind())
     query = db.query(ConversationRecord).filter(ConversationRecord.id == conversation_id)
     if user:
         query = query.filter(ConversationRecord.user_id == user.id)
@@ -1996,19 +1999,62 @@ def send_message_stream(
     if not conversation:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found")
 
-    user_msg = MessageRecord(
-        conversation_id=conversation.id,
-        role="user",
-        content=payload.content,
-    )
-    db.add(user_msg)
-    db.flush()
-    _save_diff_attachment(
-        conversation,
-        user_msg,
-        payload.diff_context,
-        user.id if user else None,
-    )
+    clean_req_id = (payload.client_request_id or "").strip() or None
+    existing_user_msg: MessageRecord | None = None
+    if clean_req_id:
+        existing_user_msg = (
+            db.query(MessageRecord)
+            .filter(
+                MessageRecord.conversation_id == conversation.id,
+                MessageRecord.role == "user",
+                MessageRecord.client_request_id == clean_req_id,
+            )
+            .first()
+        )
+        if existing_user_msg:
+            existing_asst_msg = (
+                db.query(MessageRecord)
+                .filter(
+                    MessageRecord.conversation_id == conversation.id,
+                    MessageRecord.role == "assistant",
+                    MessageRecord.client_request_id == clean_req_id,
+                )
+                .order_by(MessageRecord.created_at.desc())
+                .first()
+            )
+            if existing_asst_msg and (existing_asst_msg.content or "").strip():
+                logger.info(
+                    "Deduplicating send_message_stream for conv=%s client_request_id=%s",
+                    conversation.id,
+                    clean_req_id,
+                )
+                return _create_deduplicated_replay_response(
+                    conversation_id=conversation.id,
+                    assistant_msg=existing_asst_msg,
+                    user_message_id=existing_user_msg.id,
+                    mode=ChatModeResolver.resolve(
+                        mode=payload.mode,
+                        github_mode=payload.github_mode,
+                    ),
+                )
+
+    if existing_user_msg is not None:
+        user_msg = existing_user_msg
+    else:
+        user_msg = MessageRecord(
+            conversation_id=conversation.id,
+            role="user",
+            content=payload.content,
+            client_request_id=clean_req_id,
+        )
+        db.add(user_msg)
+        db.flush()
+        _save_diff_attachment(
+            conversation,
+            user_msg,
+            payload.diff_context,
+            user.id if user else None,
+        )
 
     doc_context, _ = _resolve_document_context(
         conversation=conversation,
@@ -2081,6 +2127,7 @@ def send_message_stream(
         request=request,
         defer_user_memory_index=True,
         stage_timings_ms={"auth_db_ms": auth_db_ms, "memory_ms": memory_ms},
+        client_request_id=clean_req_id,
     )
 
 
@@ -2092,6 +2139,66 @@ def create_conversation_stream(
     user: Annotated[UserRecord | None, Depends(get_current_user_optional)],
 ) -> StreamingResponse:
     t_setup0 = time.perf_counter()
+    ensure_message_tracking_columns(db.get_bind())
+    clean_req_id = (payload.client_request_id or "").strip() or None
+
+    existing_conv: ConversationRecord | None = None
+    existing_user_msg: MessageRecord | None = None
+    if clean_req_id:
+        user_filter = (
+            ConversationRecord.user_id == user.id
+            if user
+            else ConversationRecord.user_id.is_(None)
+        )
+        matched_user = (
+            db.query(MessageRecord)
+            .join(ConversationRecord, MessageRecord.conversation_id == ConversationRecord.id)
+            .filter(
+                user_filter,
+                MessageRecord.role == "user",
+                MessageRecord.client_request_id == clean_req_id,
+            )
+            .first()
+        )
+        if matched_user:
+            existing_conv = (
+                db.query(ConversationRecord)
+                .filter(ConversationRecord.id == matched_user.conversation_id)
+                .first()
+            )
+            existing_user_msg = matched_user
+            if existing_conv:
+                existing_asst = (
+                    db.query(MessageRecord)
+                    .filter(
+                        MessageRecord.conversation_id == existing_conv.id,
+                        MessageRecord.role == "assistant",
+                        MessageRecord.client_request_id == clean_req_id,
+                    )
+                    .order_by(MessageRecord.created_at.desc())
+                    .first()
+                )
+                if existing_asst and (existing_asst.content or "").strip():
+                    logger.info(
+                        "Deduplicating create_conversation_stream conv=%s client_request_id=%s",
+                        existing_conv.id,
+                        clean_req_id,
+                    )
+                    return _create_deduplicated_replay_response(
+                        conversation_id=existing_conv.id,
+                        assistant_msg=existing_asst,
+                        user_message_id=existing_user_msg.id,
+                        mode=ChatModeResolver.resolve(
+                            mode=payload.mode,
+                            github_mode=payload.github_mode,
+                        ),
+                        initial_conv_metadata={
+                            "id": existing_conv.id,
+                            "title": existing_conv.title,
+                            "mode": existing_conv.mode or "normal",
+                        },
+                    )
+
     raw = (payload.initial_message or "").strip()
     conv_title = (
         raw[:60] + ("..." if len(raw) > 60 else "")
@@ -2100,30 +2207,35 @@ def create_conversation_stream(
     )
 
     initial_mode = ChatModeResolver.resolve(mode=payload.mode, github_mode=payload.github_mode)
-    conversation = ConversationRecord(
-        user_id=user.id if user else None,
-        title=conv_title,
-        mode=initial_mode,
-    )
-    db.add(conversation)
-    db.flush()
+    if existing_conv is not None:
+        conversation = existing_conv
+    else:
+        conversation = ConversationRecord(
+            user_id=user.id if user else None,
+            title=conv_title,
+            mode=initial_mode,
+        )
+        db.add(conversation)
+        db.flush()
 
     doc_context: str | None = None
-    user_msg: MessageRecord | None = None
+    user_msg: MessageRecord | None = existing_user_msg
     if payload.initial_message:
-        user_msg = MessageRecord(
-            conversation_id=conversation.id,
-            role="user",
-            content=payload.initial_message,
-        )
-        db.add(user_msg)
-        db.flush()
-        _save_diff_attachment(
-            conversation,
-            user_msg,
-            payload.diff_context,
-            user.id if user else None,
-        )
+        if user_msg is None:
+            user_msg = MessageRecord(
+                conversation_id=conversation.id,
+                role="user",
+                content=payload.initial_message,
+                client_request_id=clean_req_id,
+            )
+            db.add(user_msg)
+            db.flush()
+            _save_diff_attachment(
+                conversation,
+                user_msg,
+                payload.diff_context,
+                user.id if user else None,
+            )
 
         doc_context, _ = _resolve_document_context(
             conversation=conversation,
@@ -2196,6 +2308,7 @@ def create_conversation_stream(
         request=request,
         defer_user_memory_index=True,
         stage_timings_ms={"auth_db_ms": auth_db_ms, "memory_ms": memory_ms},
+        client_request_id=clean_req_id,
     )
 
 
@@ -2305,6 +2418,73 @@ def regenerate_message_stream(
         route_plan=route_plan,
         request=request,
         stage_timings_ms={"auth_db_ms": auth_db_ms, "memory_ms": memory_ms},
+        client_request_id=(payload.client_request_id or "").strip() or None,
+    )
+
+
+def _create_deduplicated_replay_response(
+    *,
+    conversation_id: str,
+    assistant_msg: MessageRecord,
+    user_message_id: str | None,
+    mode: str,
+    initial_conv_metadata: dict[str, Any] | None = None,
+) -> StreamingResponse:
+    """Replay an already-completed turn once without re-invoking the LLM or creating duplicates."""
+    content = assistant_msg.content or ""
+    generation_id = getattr(assistant_msg, "generation_id", None) or f"gen-{assistant_msg.id[:12]}"
+    created_at_iso = (
+        assistant_msg.created_at.isoformat()
+        if assistant_msg.created_at
+        else datetime.now(UTC).isoformat()
+    )
+
+    async def replay_generator():
+        if initial_conv_metadata:
+            init_payload = dict(initial_conv_metadata)
+            init_payload.setdefault("mode", mode)
+            if user_message_id:
+                init_payload["user_message_id"] = user_message_id
+            init_payload["generation_id"] = generation_id
+            init_payload["assistant_message_id"] = assistant_msg.id
+            init_payload["deduplicated"] = True
+            yield f"id: 1\nevent: init\ndata: {json.dumps(init_payload)}\n\n"
+        else:
+            ack_payload = {
+                "conversation_id": conversation_id,
+                "mode": mode,
+                "generation_id": generation_id,
+                "assistant_message_id": assistant_msg.id,
+                "deduplicated": True,
+            }
+            if user_message_id:
+                ack_payload["user_message_id"] = user_message_id
+            yield f"id: 1\nevent: ack\ndata: {json.dumps(ack_payload)}\n\n"
+
+        if content:
+            yield f"id: 2\nevent: token\ndata: {json.dumps({'chunk': content})}\n\n"
+
+        done_payload = {
+            "conversation_id": conversation_id,
+            "message_id": assistant_msg.id,
+            "user_message_id": user_message_id,
+            "generation_id": generation_id,
+            "mode": mode,
+            "content": content,
+            "created_at": created_at_iso,
+            "deduplicated": True,
+            "metrics": {"ttft_ms": 0, "total_ms": 0, "chunks": 1 if content else 0},
+        }
+        yield f"id: 3\nevent: done\ndata: {json.dumps(done_payload)}\n\n"
+
+    return StreamingResponse(
+        replay_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
     )
 
 
@@ -2328,11 +2508,20 @@ def _create_streaming_response(
     request: Request | None = None,
     defer_user_memory_index: bool = False,
     stage_timings_ms: dict[str, float] | None = None,
+    client_request_id: str | None = None,
 ) -> StreamingResponse:
     bg_tasks = BackgroundTasks()
 
     async def event_generator():
         trace_id = f"trace-{uuid.uuid4().hex[:8]}"
+        generation_id = f"gen-{uuid.uuid4().hex[:16]}"
+        seq_counter = 0
+
+        def _sse(event_name: str, data_obj: dict[str, Any]) -> str:
+            nonlocal seq_counter
+            seq_counter += 1
+            return f"id: {seq_counter}\nevent: {event_name}\ndata: {json.dumps(data_obj)}\n\n"
+
         superseded = _register_active_stream(conversation_id, trace_id)
         if superseded:
             logger.info(
@@ -2445,14 +2634,23 @@ def _create_streaming_response(
         if initial_conv_metadata:
             init_data = dict(initial_conv_metadata)
             init_data.setdefault("mode", resolved_plan.mode)
+            init_data["generation_id"] = generation_id
+            if linked_message_id:
+                init_data["assistant_message_id"] = linked_message_id
             if user_message_id and "user_message_id" not in init_data:
                 init_data["user_message_id"] = user_message_id
-            yield f"event: init\ndata: {json.dumps(init_data)}\n\n"
+            yield _sse("init", init_data)
         else:
-            ack_data = {"conversation_id": conversation_id, "mode": resolved_plan.mode}
+            ack_data: dict[str, Any] = {
+                "conversation_id": conversation_id,
+                "mode": resolved_plan.mode,
+                "generation_id": generation_id,
+            }
+            if linked_message_id:
+                ack_data["assistant_message_id"] = linked_message_id
             if user_message_id:
                 ack_data["user_message_id"] = user_message_id
-            yield f"event: ack\ndata: {json.dumps(ack_data)}\n\n"
+            yield _sse("ack", ack_data)
 
         logger.info(
             "[TRACE: %s] Starting AI stream: conv=%s, provider=%s, model=%s, mode=%s, intent=%s, gh_tools=%s",
@@ -2598,13 +2796,17 @@ def _create_streaming_response(
                     if not deduplicated:
                         mgr.dispatch_background(durable_job_id, llm_client=client)
 
-                    yield (
-                        f"event: inspection_job\n"
-                        f"data: {json.dumps({'job': initial_job_snap, 'deduplicated': deduplicated, 'seq': 0})}\n\n"
+                    yield _sse(
+                        "inspection_job",
+                        {"job": initial_job_snap, "deduplicated": deduplicated, "seq": 0},
                     )
-                    yield (
-                        f"event: repo_meta\n"
-                        f"data: {json.dumps({'repository': f'{d_owner}/{d_repo}', 'branch': d_branch, 'commit_sha': initial_job_snap.get('commit_sha')})}\n\n"
+                    yield _sse(
+                        "repo_meta",
+                        {
+                            "repository": f"{d_owner}/{d_repo}",
+                            "branch": d_branch,
+                            "commit_sha": initial_job_snap.get("commit_sha"),
+                        },
                     )
 
                     # Tail persisted job events cleanly without killing the background job on SSE disconnect
@@ -2657,13 +2859,19 @@ def _create_streaming_response(
                                         "finalizing" if st_name in ("report_generation", "persistence") else "exploring"
                                     )
                                     st_detail = f"Stage: {st_name.replace('_', ' ')} ({epayload.get('stage_status', '')})..."
-                                    yield f"event: status\ndata: {json.dumps({'stage': ui_stage, 'detail': st_detail})}\n\n"
+                                    yield _sse("status", {"stage": ui_stage, "detail": st_detail})
                                     if epayload.get("job"):
-                                        yield f"event: inspection_job\ndata: {json.dumps({'job': epayload['job'], 'seq': event_cursor})}\n\n"
+                                        yield _sse(
+                                            "inspection_job",
+                                            {"job": epayload["job"], "seq": event_cursor},
+                                        )
                                 elif etype == "section_update":
                                     sec = epayload.get("section") or {}
                                     if epayload.get("job"):
-                                        yield f"event: inspection_job\ndata: {json.dumps({'job': epayload['job'], 'seq': event_cursor})}\n\n"
+                                        yield _sse(
+                                            "inspection_job",
+                                            {"job": epayload["job"], "seq": event_cursor},
+                                        )
                                     if not emitted_header:
                                         emitted_header = True
                                         hdr = f"# Repository Inspection: {d_owner}/{d_repo}\n\n"
@@ -2671,7 +2879,7 @@ def _create_streaming_response(
                                         token_count += 1
                                         if ttft is None:
                                             ttft = time.perf_counter() - t0
-                                        yield f"event: token\ndata: {json.dumps({'chunk': hdr})}\n\n"
+                                        yield _sse("token", {"chunk": hdr})
 
                                     sec_title = sec.get("title") or "Section"
                                     sec_status = sec.get("status")
@@ -2686,7 +2894,7 @@ def _create_streaming_response(
                                         token_count += 1
                                         if ttft is None:
                                             ttft = time.perf_counter() - t0
-                                        yield f"event: token\ndata: {json.dumps({'chunk': block})}\n\n"
+                                        yield _sse("token", {"chunk": block})
                                     elif sec_status == "FAILED":
                                         warn_block = (
                                             f"## {sec_title}\n\n"
@@ -2695,15 +2903,21 @@ def _create_streaming_response(
                                         )
                                         chunks.append(warn_block)
                                         token_count += 1
-                                        yield f"event: token\ndata: {json.dumps({'chunk': warn_block})}\n\n"
+                                        yield _sse("token", {"chunk": warn_block})
                             last_hb = time.monotonic()
 
                         if j_status in ("COMPLETED", "PARTIAL", "FAILED", "CANCELLED"):
                             if j_snap:
-                                yield f"event: inspection_job\ndata: {json.dumps({'job': j_snap, 'seq': event_cursor})}\n\n"
-                                yield (
-                                    f"event: repo_meta\n"
-                                    f"data: {json.dumps({'repository': j_snap.get('repository'), 'branch': j_snap.get('branch'), 'commit_sha': j_snap.get('commit_sha')})}\n\n"
+                                yield _sse(
+                                    "inspection_job", {"job": j_snap, "seq": event_cursor}
+                                )
+                                yield _sse(
+                                    "repo_meta",
+                                    {
+                                        "repository": j_snap.get("repository"),
+                                        "branch": j_snap.get("branch"),
+                                        "commit_sha": j_snap.get("commit_sha"),
+                                    },
                                 )
                             if j_status == "FAILED" and not (j_snap and (j_snap.get("final_report") or "").strip()):
                                 raise RuntimeError(
@@ -2720,9 +2934,13 @@ def _create_streaming_response(
                         if now - last_hb >= heartbeat_interval:
                             last_hb = now
                             yield ": keep-alive\n\n"
-                            yield (
-                                f"event: heartbeat\n"
-                                f"data: {json.dumps({'job_id': durable_job_id, 'status': j_status, 'seq': event_cursor})}\n\n"
+                            yield _sse(
+                                "heartbeat",
+                                {
+                                    "job_id": durable_job_id,
+                                    "status": j_status,
+                                    "seq": event_cursor,
+                                },
                             )
                         await asyncio.sleep(0.35)
                 else:
@@ -2811,19 +3029,26 @@ def _create_streaming_response(
                             evt = item_payload
                             evt_type = evt.get("type")
                             if evt_type == "status":
-                                yield (
-                                    f"event: status\n"
-                                    f"data: {json.dumps({'stage': evt.get('stage'), 'detail': evt.get('detail')})}\n\n"
+                                yield _sse(
+                                    "status",
+                                    {"stage": evt.get("stage"), "detail": evt.get("detail")},
                                 )
                             elif evt_type == "repo_select":
-                                yield (
-                                    f"event: repo_select\n"
-                                    f"data: {json.dumps({'candidates': evt.get('candidates', []), 'message': evt.get('message', '')})}\n\n"
+                                yield _sse(
+                                    "repo_select",
+                                    {
+                                        "candidates": evt.get("candidates", []),
+                                        "message": evt.get("message", ""),
+                                    },
                                 )
                             elif evt_type == "meta":
-                                yield (
-                                    f"event: repo_meta\n"
-                                    f"data: {json.dumps({'repository': evt.get('repository'), 'branch': evt.get('branch'), 'commit_sha': evt.get('commit_sha')})}\n\n"
+                                yield _sse(
+                                    "repo_meta",
+                                    {
+                                        "repository": evt.get("repository"),
+                                        "branch": evt.get("branch"),
+                                        "commit_sha": evt.get("commit_sha"),
+                                    },
                                 )
                             elif evt_type == "token":
                                 chunk = evt.get("chunk", "")
@@ -2838,7 +3063,7 @@ def _create_streaming_response(
                                     )
                                 chunks.append(chunk)
                                 token_count += 1
-                                yield f"event: token\ndata: {json.dumps({'chunk': chunk})}\n\n"
+                                yield _sse("token", {"chunk": chunk})
                     finally:
                         stop_event.set()
                         if pending_evt_task is not None and not pending_evt_task.done():
@@ -2849,7 +3074,7 @@ def _create_streaming_response(
                                 pass
                         worker_thread.join(timeout=1.0)
             else:
-                yield f"event: status\ndata: {json.dumps(resolved_plan.initial_status)}\n\n"
+                yield _sse("status", resolved_plan.initial_status)
                 chat_payload = [{"role": "system", "content": system_prompt}] + trimmed_history
                 enable_thinking = _should_enable_thinking(
                     route_plan=resolved_plan,
@@ -2913,7 +3138,7 @@ def _create_streaming_response(
                                 prep_status = ProgressMessageManager.status_event(
                                     "generating", "Preparing your response..."
                                 )
-                                yield f"event: status\ndata: {json.dumps(prep_status)}\n\n"
+                                yield _sse("status", prep_status)
                             if ttft is None:
                                 ttft = time.perf_counter() - t0
                                 logger.info(
@@ -2923,7 +3148,7 @@ def _create_streaming_response(
                                 )
                             chunks.append(chunk)
                             token_count += 1
-                            yield f"event: token\ndata: {json.dumps({'chunk': chunk})}\n\n"
+                            yield _sse("token", {"chunk": chunk})
                     finally:
                         if pending_task is not None and not pending_task.done():
                             pending_task.cancel()
@@ -2959,7 +3184,7 @@ def _create_streaming_response(
                             prep_status = ProgressMessageManager.status_event(
                                 "generating", "Preparing your response..."
                             )
-                            yield f"event: status\ndata: {json.dumps(prep_status)}\n\n"
+                            yield _sse("status", prep_status)
                         if ttft is None:
                             ttft = time.perf_counter() - t0
                             logger.info(
@@ -2967,7 +3192,7 @@ def _create_streaming_response(
                             )
                         chunks.append(chunk)
                         token_count += 1
-                        yield f"event: token\ndata: {json.dumps({'chunk': chunk})}\n\n"
+                        yield _sse("token", {"chunk": chunk})
                         await asyncio.sleep(0)
 
             call_meta = getattr(client, "last_call_meta", None)
@@ -2986,9 +3211,14 @@ def _create_streaming_response(
                 status_code = 499
                 error_code = "STREAM_CANCELLED"
                 _record_perf()
-                yield (
-                    "event: error\n"
-                    f"data: {json.dumps({'error_code': 'STREAM_CANCELLED', 'user_message': 'Superseded by a newer request.', 'retryable': False})}\n\n"
+                yield _sse(
+                    "error",
+                    {
+                        "error_code": "STREAM_CANCELLED",
+                        "user_message": "Superseded by a newer request.",
+                        "retryable": False,
+                        "generation_id": generation_id,
+                    },
                 )
                 return
 
@@ -3000,37 +3230,76 @@ def _create_streaming_response(
 
             full_text = "".join(chunks).strip()
             if not full_text:
-                full_text = (
-                    "I received an empty completion from the model. Please retry your request."
+                status_code = 502
+                error_code = "EMPTY_RESPONSE"
+                termination_reason = "empty"
+                _record_perf()
+                yield _sse(
+                    "error",
+                    {
+                        "error_code": "EMPTY_RESPONSE",
+                        "user_message": "The model returned an empty response. Please retry your request.",
+                        "retryable": True,
+                        "generation_id": generation_id,
+                    },
                 )
+                return
 
             t_db0 = time.perf_counter()
             session_factory = get_session_factory()
             with session_factory() as gen_db:
+                ensure_message_tracking_columns(gen_db.get_bind())
+                if target_message_id:
+                    msg_rec = gen_db.query(MessageRecord).filter_by(id=target_message_id).first()
                 if linked_message_id:
                     msg_rec = gen_db.query(MessageRecord).filter_by(id=linked_message_id).first()
                     if msg_rec:
                         msg_rec.content = full_text
                         msg_rec.feedback = None
+                        msg_rec.generation_id = generation_id
+                        if clean_cid := (client_request_id or "").strip() or None:
+                            msg_rec.client_request_id = clean_cid
                         saved_msg_id = msg_rec.id
                         saved_created_at = msg_rec.created_at.isoformat()
                     else:
+                        saved_msg_id = target_message_id
                         saved_msg_id = linked_message_id
                         saved_created_at = datetime.now(UTC).isoformat()
                 else:
-                    asst_msg = MessageRecord(
-                        conversation_id=conversation_id,
-                        role="assistant",
-                        content=full_text,
+                    existing_gen_msg = (
+                        gen_db.query(MessageRecord)
+                        .filter(
+                            MessageRecord.conversation_id == conversation_id,
+                            MessageRecord.role == "assistant",
+                            MessageRecord.generation_id == generation_id,
+                        )
+                        .first()
                     )
-                    gen_db.add(asst_msg)
-                    gen_db.flush()
-                    saved_msg_id = asst_msg.id
-                    saved_created_at = (
-                        asst_msg.created_at.isoformat()
-                        if asst_msg.created_at
-                        else datetime.now(UTC).isoformat()
-                    )
+                    if existing_gen_msg:
+                        existing_gen_msg.content = full_text
+                        existing_gen_msg.feedback = None
+                        saved_msg_id = existing_gen_msg.id
+                        saved_created_at = (
+                            existing_gen_msg.created_at.isoformat()
+                            if existing_gen_msg.created_at
+                            else datetime.now(UTC).isoformat()
+                        )
+                    else:
+                        asst_msg = MessageRecord(
+                            conversation_id=conversation_id,
+                            role="assistant",
+                            content=full_text,
+                            generation_id=generation_id,
+                            client_request_id=(client_request_id or "").strip() or None,
+                        )
+                        gen_db.add(asst_msg)
+                        gen_db.flush()
+                        saved_msg_id = asst_msg.id
+                        saved_created_at = (
+                            asst_msg.created_at.isoformat()
+                            if asst_msg.created_at
+                            else datetime.now(UTC).isoformat()
+                        )
 
                 conv_rec = gen_db.query(ConversationRecord).filter_by(id=conversation_id).first()
                 if conv_rec:
@@ -3087,6 +3356,7 @@ def _create_streaming_response(
                 "conversation_id": conversation_id,
                 "message_id": saved_msg_id,
                 "user_message_id": user_message_id,
+                "generation_id": generation_id,
                 "mode": resolved_plan.mode,
                 "content": full_text,
                 "created_at": saved_created_at,
@@ -3098,7 +3368,7 @@ def _create_streaming_response(
                     "fallback_used": fallback_used,
                 },
             }
-            yield f"event: done\ndata: {json.dumps(done_payload)}\n\n"
+            yield _sse("done", done_payload)
 
         except Exception as exc:
             call_meta = getattr(client, "last_call_meta", None) if client is not None else None
@@ -3124,17 +3394,21 @@ def _create_streaming_response(
                 try:
                     session_factory = get_session_factory()
                     with session_factory() as gen_db:
+                        ensure_message_tracking_columns(gen_db.get_bind())
                         if linked_message_id:
                             msg_rec = (
                                 gen_db.query(MessageRecord).filter_by(id=linked_message_id).first()
                             )
                             if msg_rec:
                                 msg_rec.content = partial_text
+                                msg_rec.generation_id = generation_id
                         else:
                             asst_msg = MessageRecord(
                                 conversation_id=conversation_id,
                                 role="assistant",
                                 content=partial_text,
+                                generation_id=generation_id,
+                                client_request_id=(client_request_id or "").strip() or None,
                             )
                             gen_db.add(asst_msg)
                         gen_db.commit()
@@ -3142,7 +3416,9 @@ def _create_streaming_response(
                     logger.warning("Failed to save partial response: %s", save_err)
 
             _record_perf()
-            yield f"event: error\ndata: {json.dumps(norm.to_dict())}\n\n"
+            err_payload = norm.to_dict()
+            err_payload["generation_id"] = generation_id
+            yield _sse("error", err_payload)
         finally:
             _clear_active_stream(conversation_id, trace_id)
             if not recorded:

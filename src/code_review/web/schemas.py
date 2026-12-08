@@ -259,6 +259,7 @@ class MessageCreateRequest(BaseModel):
     github_repo: str | None = None
     selected_text: str | None = Field(default=None, max_length=4000)
     selected_message_id: str | None = Field(default=None, max_length=100)
+    client_request_id: str | None = Field(default=None, max_length=100)
 
     @field_validator("mode", mode="before")
     @classmethod
@@ -275,6 +276,7 @@ class MessageResponse(BaseModel):
     content: str
     created_at: datetime
     feedback: str | None = None
+    generation_id: str | None = None
     attachments: list[AttachmentResponse] = Field(default_factory=list)
 
 
@@ -292,6 +294,7 @@ class MessageRegenerateRequest(BaseModel):
     mode: ChatMode | None = None
     github_mode: bool | None = None
     github_repo: str | None = None
+    client_request_id: str | None = Field(default=None, max_length=100)
 
     @field_validator("mode", mode="before")
     @classmethod
@@ -310,6 +313,7 @@ class MessageEditRequest(BaseModel):
     github_repo: str | None = None
     selected_text: str | None = Field(default=None, max_length=4000)
     selected_message_id: str | None = Field(default=None, max_length=100)
+    client_request_id: str | None = Field(default=None, max_length=100)
 
     @field_validator("mode", mode="before")
     @classmethod
@@ -337,6 +341,7 @@ class ConversationCreateRequest(BaseModel):
     mode: ChatMode | None = None
     github_mode: bool | None = None
     github_repo: str | None = None
+    client_request_id: str | None = Field(default=None, max_length=100)
 
     @field_validator("mode", mode="before")
     @classmethod
