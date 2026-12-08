@@ -398,9 +398,29 @@ def _format_tool_evidence_for_synthesis(
                 for e in (data.get("entries") or [])
                 if e.get("type") == "blob" and e.get("path")
             ]
+            tree_lines = [f"- `{p}`" for p in paths[:250]]
+            if len(paths) > 250:
+                tree_lines.append(f"- ... and {len(paths) - 250} additional indexed files")
             trees.append(
                 f"### Repository Files ({len(paths)} indexed blobs, ref `{data.get('ref')}`, sha `{data.get('sha')}`)\n"
-                + "\n".join(f"- `{p}`" for p in paths[:150])
+                + "\n".join(tree_lines)
+            )
+        elif tname == "get_commit_history" and isinstance(data, list):
+            commit_lines = []
+            for c in data[:35]:
+                if not isinstance(c, dict):
+                    continue
+                headline = str(c.get("message") or "").splitlines()[0]
+                commit_lines.append(
+                    f"- `{c.get('short_sha') or str(c.get('sha') or '')[:7]}` "
+                    f"({c.get('date') or '?'}) **{c.get('author') or 'Unknown'}**: {headline}"
+                )
+            other_results.append(
+                f"### Commit History ({len(data)} commits retrieved)\n" + "\n".join(commit_lines)
+            )
+        elif tname in {"get_commit_details", "compare_commits"} and isinstance(data, dict):
+            other_results.append(
+                f"### Tool `{tname}`\n```json\n{json.dumps(data, ensure_ascii=False, indent=2)[:6000]}\n```"
             )
         elif tname == "run_security_and_quality_agents" and isinstance(data, dict):
             agent_reports.append(
@@ -1014,7 +1034,7 @@ class GitHubChatOrchestrator:
             "5. In your final response, provide a clean, human-readable markdown response with file paths and clickable GitHub links (`https://github.com/owner/repo/blob/branch/path#Lline`).\n"
             "6. NEVER output raw JSON dictionaries, API payloads, or internal tool schemas.\n"
             "REGISTERED TOOLS WORKFLOW:\n"
-            "1. Use ONLY the registered function tools provided via the tool-calling API (e.g. `explore_repository_overview`, `get_repository_tree`, `fetch_files`, `fetch_file`, `run_security_and_quality_agents`). Never invent tool names such as `github_get_file_content`.\n"
+            "1. Use ONLY the registered function tools provided via the tool-calling API (e.g. `explore_repository_overview`, `get_repository_tree`, `fetch_files`, `fetch_file`, `get_commit_history`, `get_commit_details`, `compare_commits`, `run_security_and_quality_agents`). Never invent tool names such as `github_get_file_content`.\n"
             "2. Start by checking the repository structure (`explore_repository_overview` or `get_repository_tree`) so you have real non-empty file paths.\n"
             '3. NEVER call `fetch_file` with an empty path (`""`). Use `fetch_files` (concurrently fetches up to 10 paths in one call) to inspect key source/config files (auth, routes, controllers, middleware, DB, server entry points, manifests).\n'
             '4. For security audits or code quality checks, pass key file paths to `run_security_and_quality_agents` with `agents=["security"]` (supports Python, JS, JSX, TS, TSX, HTML, and manifests) in addition to reviewing fetched file contents.\n'

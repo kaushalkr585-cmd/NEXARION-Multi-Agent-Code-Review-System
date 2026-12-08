@@ -140,12 +140,15 @@ GITHUB_TOOL_DEFINITIONS: list[dict[str, Any]] = [
     ),
     _tool_def(
         "get_commit_history",
-        "Fetch recent commit history for a repository branch.",
+        "Fetch paginated commit history for a repository branch, optionally filtered by author.",
         {
             "owner": {"type": "string"},
             "repo": {"type": "string"},
             "branch": {"type": "string"},
             "limit": {"type": "integer"},
+            "page": {"type": "integer"},
+            "per_page": {"type": "integer"},
+            "author": {"type": "string"},
         },
         required=["owner", "repo"],
     ),
@@ -654,11 +657,15 @@ class GitHubToolRegistry:
 
         if name == "get_commit_history":
             self._emit_progress("fetching", f"Fetching commit history for {owner}/{repo}...")
+            raw_per_page = args.get("per_page")
             commits = self.service.get_commit_history(
                 owner,
                 repo,
                 branch=str(args.get("branch") or ref or "") or None,
-                limit=int(args.get("limit") or 15),
+                limit=int(args.get("limit") or 30),
+                page=int(args.get("page") or 1),
+                per_page=int(raw_per_page) if raw_per_page is not None else None,
+                author=str(args.get("author") or "") or None,
             )
             if commits:
                 self.last_commit_sha = commits[0].get("sha")

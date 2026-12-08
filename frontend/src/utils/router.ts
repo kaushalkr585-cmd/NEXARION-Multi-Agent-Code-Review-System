@@ -34,6 +34,9 @@ export function getViewFromPath(pathname: string): RouteState {
       return { view: "prs" };
     case "/overview":
       return { view: "overview" };
+    case "/audit":
+    case "/audits":
+      return { view: "audit" };
     case "/agents":
       return { view: "agents" };
     case "/review-history":
@@ -58,6 +61,8 @@ export function getPathFromView(view: NavView, conversationId?: string): string 
       return "/pull-requests";
     case "overview":
       return "/overview";
+    case "audit":
+      return "/audit";
     case "agents":
       return "/agents";
     case "history":

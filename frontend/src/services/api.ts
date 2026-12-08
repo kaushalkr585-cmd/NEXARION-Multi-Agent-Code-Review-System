@@ -1,6 +1,8 @@
 import type {
   AgentConfig,
   Attachment,
+  AuditJob,
+  AuditLogEntry,
   ChatMode,
   Conversation,
   ConversationRepoContext,
@@ -1512,6 +1514,71 @@ export const inspectionApi = {
       signal: callbacks.signal,
       idleTimeoutMs: callbacks.idleTimeoutMs ?? 45000,
     });
+  },
+};
+
+export const auditApi = {
+  async triggerAudit(
+    owner: string,
+    repo: string,
+    options: {
+      branch?: string;
+      target_url?: string | null;
+      run_build?: boolean;
+      run_lighthouse?: boolean;
+      check_online_osv?: boolean;
+      form_factor?: "desktop" | "mobile";
+      use_archive_snapshot?: boolean;
+    } = {}
+  ): Promise<{ audit_id: string; job: AuditJob }> {
+    return request<{ audit_id: string; job: AuditJob }>(
+      `/api/v1/repositories/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/audit`,
+      {
+        method: "POST",
+        body: JSON.stringify(options),
+      }
+    );
+  },
+
+  async listAudits(repository?: string, limit = 20): Promise<{ items: AuditJob[] }> {
+    const params = new URLSearchParams({ limit: String(limit) });
+    if (repository) params.set("repository", repository);
+    return request<{ items: AuditJob[] }>(`/api/v1/audits?${params.toString()}`);
+  },
+
+  async getAuditStatus(auditId: string): Promise<{ audit_id: string; job: AuditJob }> {
+    return request<{ audit_id: string; job: AuditJob }>(`/api/v1/audits/${encodeURIComponent(auditId)}/status`);
+  },
+
+  async getAuditReport(auditId: string): Promise<{ audit_id: string; status: string; job: AuditJob }> {
+    return request<{ audit_id: string; status: string; job: AuditJob }>(
+      `/api/v1/audits/${encodeURIComponent(auditId)}/report`
+    );
+  },
+
+  async getAuditMarkdownReport(auditId: string): Promise<string> {
+    const token = getToken();
+    const headers: Record<string, string> = {};
+    if (token) headers["Authorization"] = `Bearer ${token}`;
+    const res = await fetch(`/api/v1/audits/${encodeURIComponent(auditId)}/report?format=markdown`, {
+      credentials: "include",
+      headers,
+    });
+    if (!res.ok) throw new Error(`Failed exporting Markdown report (${res.status})`);
+    return res.text();
+  },
+
+  async getAuditLogs(auditId: string, afterSeq = 0): Promise<{ audit_id: string; status: string; logs: AuditLogEntry[] }> {
+    return request<{ audit_id: string; status: string; logs: AuditLogEntry[] }>(
+      `/api/v1/audits/${encodeURIComponent(auditId)}/logs?after_seq=${Math.max(0, afterSeq)}`
+    );
+  },
+
+  async cancelAudit(auditId: string): Promise<{ audit_id: string; job: AuditJob }> {
+    return request<{ audit_id: string; job: AuditJob }>(
+      `/api/v1/audits/${encodeURIComponent(auditId)}/cancel`,
+      { method: "POST" }
+    );
   },
 };
 

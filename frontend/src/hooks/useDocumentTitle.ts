@@ -34,6 +34,8 @@ export function computeDocumentTitle(options: DocumentTitleOptions): string {
       return "Review History — Nexarion";
     case "overview":
       return "Overview — Nexarion";
+    case "audit":
+      return "Repository Audit — Nexarion";
     case "prs":
       return "Pull Requests — Nexarion";
     case "agents":

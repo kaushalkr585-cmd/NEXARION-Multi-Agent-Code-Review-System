@@ -12,6 +12,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from code_review.audit.orchestrator import recover_orphaned_audit_jobs
 from code_review.config import get_settings
 from code_review.db.database import get_engine, init_database
 from code_review.db.init_db import seed_database
@@ -29,6 +30,8 @@ from code_review.web.routes import (
     provider_routes,
     review_routes,
     user_routes,
+    v1_audit_routes,
+    v1_repo_routes,
 )
 
 logger = logging.getLogger(__name__)
@@ -45,6 +48,9 @@ async def lifespan(app: FastAPI):
         recovered_jobs = recover_orphaned_inspection_jobs()
         if recovered_jobs:
             logger.info("Recovered %d interrupted inspection job(s) as resumable.", recovered_jobs)
+        recovered_audits = recover_orphaned_audit_jobs()
+        if recovered_audits:
+            logger.info("Marked %d interrupted audit job(s) as failed/recoverable.", recovered_audits)
         logger.info("NEXARION startup completed.")
     except Exception as exc:
         logger.error("Startup database initialization error: %s", exc)
@@ -94,6 +100,8 @@ def create_app() -> FastAPI:
     app.include_router(agent_routes.router, prefix="/api")
     app.include_router(provider_routes.router, prefix="/api")
     app.include_router(github_routes.router, prefix="/api")
+    app.include_router(v1_repo_routes.router, prefix="/api")
+    app.include_router(v1_audit_routes.router, prefix="/api")
     app.include_router(inspection_routes.router, prefix="/api")
     app.include_router(user_routes.router, prefix="/api/user")
     app.include_router(user_routes.router, prefix="/api/users")

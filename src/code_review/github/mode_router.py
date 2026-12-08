@@ -169,6 +169,7 @@ REPO_INSPECTION_SCOPED_TOOLS: frozenset[str] = frozenset(
         "search_repository_code",
         "get_commit_history",
         "get_commit_details",
+        "compare_commits",
         "run_security_and_quality_agents",
     }
 )

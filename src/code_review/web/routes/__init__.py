@@ -8,6 +8,8 @@ from code_review.web.routes import (
     provider_routes,
     review_routes,
     user_routes,
+    v1_audit_routes,
+    v1_repo_routes,
 )
 
 __all__ = [
@@ -20,4 +22,6 @@ __all__ = [
     "provider_routes",
     "review_routes",
     "user_routes",
+    "v1_audit_routes",
+    "v1_repo_routes",
 ]

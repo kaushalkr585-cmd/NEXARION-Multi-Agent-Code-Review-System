@@ -14,7 +14,7 @@ export type GenerationState =
 
 export type GenerationType = "chat" | "diff" | "review";
 
-export type NavView = "chat" | "overview" | "prs" | "agents" | "history" | "settings" | "feedback";
+export type NavView = "chat" | "overview" | "audit" | "prs" | "agents" | "history" | "settings" | "feedback";
 
 export interface User {
   id: string;
@@ -365,4 +365,180 @@ export interface OverviewMetrics {
   total_agents_count: number;
   github_connected: boolean;
   recent_reviews: Review[];
+}
+
+export type AuditJobStatus = "PENDING" | "RUNNING" | "COMPLETED" | "PARTIAL" | "FAILED" | "CANCELLED";
+
+export interface AuditFindingItem {
+  id: string;
+  domain: "security" | "performance" | "bundle" | "architecture";
+  severity: "critical" | "high" | "medium" | "low";
+  rule_id: string;
+  title: string;
+  detail: string;
+  file_path?: string | null;
+  line?: number | null;
+  recommendation: string;
+}
+
+export interface AuditErrorRecord {
+  category: string;
+  stage: string;
+  message: string;
+  recoverable: boolean;
+  action_hint: string;
+}
+
+export interface AuditReport {
+  audit_id: string;
+  repository: string;
+  branch: string;
+  head_sha?: string | null;
+  status: string;
+  generated_at: string;
+  duration_ms: number;
+  intelligence: {
+    repository: string;
+    branch: string;
+    architecture_style: string;
+    primary_languages: string[];
+    tech_stack: string[];
+    detected_layers: string[];
+    has_frontend: boolean;
+    has_backend: boolean;
+    has_docker: boolean;
+    has_ci: boolean;
+    total_indexed_files: number;
+    capabilities?: {
+      supports_production_build?: boolean;
+      can_execute_production_build_here?: boolean;
+      supports_bundle_analysis?: boolean;
+      supports_lighthouse?: boolean;
+      can_execute_lighthouse_here?: boolean;
+      unavailable_reasons?: Record<string, string>;
+    };
+  };
+  commits: {
+    total_returned: number;
+    latest_sha?: string | null;
+    contributors: Array<{ author: string; commit_count: number }>;
+    recent_commits: Array<{ sha: string; short_sha: string; message: string; author: string; date?: string }>;
+  };
+  build?: {
+    overall_status: string;
+    sandbox_isolation: string;
+    total_duration_ms: number;
+    targets: Array<{
+      root_path: string;
+      package_manager: string;
+      bundler?: string | null;
+      status: string;
+      skipped_reason?: string | null;
+      output_dir?: string | null;
+      total_artifacts: number;
+      total_size_bytes: number;
+      total_gzip_bytes: number;
+      js_bytes: number;
+      css_bytes: number;
+      errors: string[];
+    }>;
+  } | null;
+  lighthouse?: {
+    status: string;
+    target_url?: string | null;
+    source_mode: string;
+    form_factor: string;
+    reason?: string | null;
+    scores: {
+      performance?: number | null;
+      accessibility?: number | null;
+      best_practices?: number | null;
+      seo?: number | null;
+    };
+    metrics: {
+      first_contentful_paint_ms?: number | null;
+      largest_contentful_paint_ms?: number | null;
+      total_blocking_time_ms?: number | null;
+      cumulative_layout_shift?: number | null;
+      speed_index_ms?: number | null;
+    };
+    opportunities: Array<{
+      id: string;
+      title: string;
+      display_value?: string | null;
+      savings_ms?: number | null;
+      severity: string;
+    }>;
+  } | null;
+  bundle?: {
+    status: string;
+    measurement_mode: string;
+    bundler?: string | null;
+    total_js_bytes: number;
+    total_js_gzip_bytes: number;
+    total_css_bytes: number;
+    sourcemap_count: number;
+    oversized_chunk_count: number;
+    code_splitting_detected: boolean;
+    top_chunks: Array<{
+      path: string;
+      asset_type: string;
+      raw_bytes: number;
+      gzip_bytes: number;
+      is_oversized: boolean;
+    }>;
+    heavy_dependencies_detected: Array<{ package: string; version: string; reason: string }>;
+  } | null;
+  security?: {
+    status: string;
+    files_scanned: number;
+    dependencies_checked: number;
+    dependency_audit_source: string;
+    critical_count: number;
+    high_count: number;
+    medium_count: number;
+    low_count: number;
+  } | null;
+  architecture?: {
+    status: string;
+    files_analyzed: number;
+    total_lines_of_code: number;
+    circular_dependencies_count: number;
+    duplication_clusters: number;
+    average_complexity?: number | null;
+  } | null;
+  unified_findings: AuditFindingItem[];
+  executive_summary: string;
+  recommendations: string[];
+  errors: AuditErrorRecord[];
+}
+
+export interface AuditJob {
+  id: string;
+  repository: string;
+  owner: string;
+  repo: string;
+  branch: string;
+  head_sha?: string | null;
+  target_url?: string | null;
+  status: AuditJobStatus;
+  current_stage: string;
+  progress_percent: number;
+  cancel_requested: boolean;
+  stage_states: Record<string, { status: string; message?: string; error_category?: string }>;
+  error_category?: string | null;
+  error_message?: string | null;
+  report?: AuditReport | null;
+  summary_markdown?: string;
+  started_at?: string | null;
+  completed_at?: string | null;
+  created_at?: string | null;
+}
+
+export interface AuditLogEntry {
+  seq: number;
+  event_type: string;
+  level: string;
+  message: string;
+  created_at?: string | null;
 }

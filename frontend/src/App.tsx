@@ -38,6 +38,7 @@ import {
 import { Sidebar } from "./components/layout/Sidebar";
 import { AIConversationWorkspace } from "./components/chat/AIConversationWorkspace";
 import { OverviewPage } from "./pages/OverviewPage";
+import { AuditDashboardPage } from "./pages/AuditDashboardPage";
 import { PullRequestsPage } from "./pages/PullRequestsPage";
 import { AgentsPage } from "./pages/AgentsPage";
 import { HistoryPage } from "./pages/HistoryPage";
@@ -2539,6 +2540,8 @@ export const App: React.FC = () => {
                 <h1 className="text-xs sm:text-sm font-semibold text-white tracking-tight truncate max-w-[180px] sm:max-w-xs capitalize">
                   {currentView === "prs"
                     ? "Pull Requests"
+                    : currentView === "audit"
+                    ? "Repo Audit"
                     : currentView === "history"
                     ? "Review History"
                     : currentView === "feedback"
@@ -2860,6 +2863,17 @@ export const App: React.FC = () => {
                   onNavigateAgents={() => handleSelectView("agents")}
                   onNavigateHistory={() => handleSelectView("history")}
                   onConnectGitHub={() => setIsGitHubModalOpen(true)}
+                />
+              </div>
+            )}
+
+            {currentView === "audit" && (
+              <div className="flex-1 flex flex-col w-full h-full min-h-0 overflow-y-auto overscroll-y-contain chat-scroll-container">
+                <AuditDashboardPage
+                  user={user}
+                  githubConnected={Boolean(user?.github_connected)}
+                  onConnectGitHub={() => setIsGitHubModalOpen(true)}
+                  onOpenAuth={() => setIsAuthOpen(true)}
                 />
               </div>
             )}

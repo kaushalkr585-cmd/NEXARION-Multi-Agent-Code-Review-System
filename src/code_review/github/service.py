@@ -274,6 +274,56 @@ class GitHubService:
             status_code=resp.status_code,
         )
 
+    def _http_get_response(
+        self,
+        url: str,
+        *,
+        headers: dict[str, str] | None = None,
+        params: dict[str, Any] | None = None,
+        timeout: float = 20.0,
+        context_msg: str = "",
+        max_retries: int = 2,
+    ) -> httpx.Response:
+        """Perform a GET request with exponential backoff retries on transient transport/5xx errors."""
+        req_headers = headers or self.get_auth_headers()
+        transient_statuses = frozenset({500, 502, 503, 504})
+        last_exc: Exception | None = None
+
+        for attempt in range(max_retries + 1):
+            try:
+                with httpx.Client(timeout=timeout) as client:
+                    resp = client.get(url, headers=req_headers, params=params)
+                if resp.status_code in transient_statuses and attempt < max_retries:
+                    time.sleep(0.35 * (2**attempt))
+                    continue
+                self._handle_http_error(resp, context_msg=context_msg)
+                return resp
+            except GitHubApiError:
+                raise
+            except (httpx.TimeoutException, httpx.TransportError) as exc:
+                last_exc = exc
+                if attempt < max_retries:
+                    time.sleep(0.35 * (2**attempt))
+                    continue
+                if isinstance(exc, httpx.TimeoutException):
+                    raise GitHubApiError(
+                        f"GitHub request timed out ({context_msg or url}).",
+                        status_code=504,
+                        error_code="GITHUB_TIMEOUT",
+                    ) from exc
+                raise GitHubApiError(
+                    f"GitHub network communication error ({context_msg or url}): {exc}",
+                    status_code=502,
+                    error_code="GITHUB_TRANSPORT_ERROR",
+                ) from exc
+            except Exception as exc:
+                raise GitHubApiError(f"GitHub communication failure: {exc}") from exc
+
+        raise GitHubApiError(
+            f"GitHub communication failure ({context_msg or url}): {last_exc}",
+            status_code=502,
+        )
+
     def _get_json(
         self,
         url: str,
@@ -282,23 +332,17 @@ class GitHubService:
         params: dict[str, Any] | None = None,
         timeout: float = 20.0,
         context_msg: str = "",
+        max_retries: int = 2,
     ) -> Any:
-        req_headers = headers or self.get_auth_headers()
-        try:
-            with httpx.Client(timeout=timeout) as client:
-                resp = client.get(url, headers=req_headers, params=params)
-                self._handle_http_error(resp, context_msg=context_msg)
-                return resp.json()
-        except GitHubApiError:
-            raise
-        except httpx.TimeoutException as exc:
-            raise GitHubApiError(
-                f"GitHub request timed out ({context_msg or url}).",
-                status_code=504,
-                error_code="GITHUB_TIMEOUT",
-            ) from exc
-        except Exception as exc:
-            raise GitHubApiError(f"GitHub communication failure: {exc}") from exc
+        resp = self._http_get_response(
+            url,
+            headers=headers,
+            params=params,
+            timeout=timeout,
+            context_msg=context_msg,
+            max_retries=max_retries,
+        )
+        return resp.json()
 
     # --- GitHub App & OAuth Authentication Helpers ---
 
@@ -1259,6 +1303,57 @@ class GitHubService:
         self._cache.set(cache_key, result, ttl=240.0)
         return result
 
+    def download_repository_archive(
+        self,
+        owner: str,
+        repo: str,
+        ref: str | None = None,
+        *,
+        max_bytes: int = 120 * 1024 * 1024,
+        timeout: float = 45.0,
+    ) -> bytes:
+        """Download an in-memory gzipped tarball archive of a repository ref safely."""
+        self._authorize_operation("download_repository_archive", owner=owner, repo=repo)
+        repo_slug = f"{owner}/{repo}"
+        quoted_ref = urllib.parse.quote((ref or "").strip(), safe="") if ref else ""
+        url = (
+            f"{GITHUB_API_BASE}/repos/{owner}/{repo}/tarball/{quoted_ref}"
+            if quoted_ref
+            else f"{GITHUB_API_BASE}/repos/{owner}/{repo}/tarball"
+        )
+        headers = self.get_auth_headers()
+        try:
+            with httpx.Client(timeout=timeout, follow_redirects=True) as client:
+                with client.stream("GET", url, headers=headers) as resp:
+                    self._handle_http_error(resp, context_msg=f"{repo_slug} archive")
+                    chunks: list[bytes] = []
+                    total = 0
+                    for chunk in resp.iter_bytes():
+                        if not chunk:
+                            continue
+                        total += len(chunk)
+                        if total > max_bytes:
+                            raise GitHubApiError(
+                                f"Repository archive exceeds safety limit of {max_bytes // (1024 * 1024)} MB.",
+                                status_code=413,
+                                error_code="ARCHIVE_TOO_LARGE",
+                            )
+                        chunks.append(chunk)
+                    return b"".join(chunks)
+        except GitHubApiError:
+            raise
+        except httpx.TimeoutException as exc:
+            raise GitHubApiError(
+                f"GitHub archive download timed out for {repo_slug}.",
+                status_code=504,
+                error_code="GITHUB_TIMEOUT",
+            ) from exc
+        except Exception as exc:
+            raise GitHubApiError(
+                f"Failed to download repository archive for {repo_slug}: {exc}",
+                status_code=502,
+            ) from exc
+
     def fetch_file(
         self,
         owner: str,
@@ -1331,6 +1426,7 @@ class GitHubService:
         raw_content = data.get("content", "")
         encoding = data.get("encoding", "")
         decoded_text = ""
+        raw_bytes = b""
         if encoding == "base64" and raw_content:
             try:
                 raw_bytes = base64.b64decode(raw_content)
@@ -1345,18 +1441,25 @@ class GitHubService:
             except Exception as exc:
                 raise GitHubApiError(f"Failed decoding file {clean_path}: {exc}") from exc
         elif data.get("download_url"):
-            headers = self.get_auth_headers()
-            with httpx.Client(timeout=20.0) as client:
-                dl_resp = client.get(data["download_url"], headers=headers)
-                self._handle_http_error(dl_resp, context_msg=clean_path)
-                if b"\x00" in dl_resp.content[:1024]:
-                    return {
-                        "path": clean_path,
-                        "blocked": True,
-                        "reason": "Binary file excluded.",
-                        "content": "",
-                    }
-                decoded_text = dl_resp.text
+            dl_resp = self._http_get_response(
+                data["download_url"],
+                headers=self.get_auth_headers(),
+                timeout=20.0,
+                context_msg=clean_path,
+            )
+            raw_bytes = dl_resp.content
+            if b"\x00" in raw_bytes[:1024]:
+                return {
+                    "path": clean_path,
+                    "blocked": True,
+                    "reason": "Binary file excluded.",
+                    "content": "",
+                }
+            decoded_text = dl_resp.text
+
+        content_sha256 = hashlib.sha256(
+            raw_bytes if raw_bytes else decoded_text.encode("utf-8", errors="replace")
+        ).hexdigest()
 
         was_truncated = False
         if len(decoded_text) > max_bytes:
@@ -1366,6 +1469,7 @@ class GitHubService:
         result = {
             "path": clean_path,
             "sha": data.get("sha", ""),
+            "sha256": content_sha256,
             "size": file_size,
             "html_url": data.get("html_url", ""),
             "line_count": decoded_text.count("\n") + (1 if decoded_text else 0),
@@ -1439,44 +1543,188 @@ class GitHubService:
             ][:limit]
             return fallback
 
+    @staticmethod
+    def _normalize_commit_record(c: dict[str, Any]) -> dict[str, Any]:
+        commit_obj = c.get("commit") or {}
+        commit_author = commit_obj.get("author") or {}
+        gh_author = c.get("author") or {}
+        sha = c.get("sha") or ""
+        return {
+            "sha": sha,
+            "short_sha": sha[:7],
+            "message": (commit_obj.get("message") or "").strip(),
+            "author": commit_author.get("name") or gh_author.get("login") or "Unknown",
+            "author_login": gh_author.get("login") or "",
+            "date": commit_author.get("date"),
+            "html_url": c.get("html_url", ""),
+            "parents_count": len(c.get("parents") or []),
+        }
+
     def get_commit_history(
-        self, owner: str, repo: str, branch: str | None = None, *, limit: int = 15
+        self,
+        owner: str,
+        repo: str,
+        branch: str | None = None,
+        *,
+        limit: int = 15,
+        page: int = 1,
+        per_page: int | None = None,
+        author: str | None = None,
+        since: str | None = None,
+        until: str | None = None,
+        paginate: bool = True,
     ) -> list[dict[str, Any]]:
         self._authorize_operation("get_commit_history", owner=owner, repo=repo)
         repo_slug = f"{owner}/{repo}"
+        clean_author = (author or "").strip() or None
+        clean_since = (since or "").strip() or None
+        clean_until = (until or "").strip() or None
+        start_page = max(1, int(page))
+        target_limit = min(250, max(1, int(limit)))
+
         cache_key = self._cache.build_key(
             self.cache_scope,
             "commits",
             repo=repo_slug,
             ref=branch or "default",
-            extra={"limit": limit},
+            extra={
+                "limit": target_limit,
+                "page": start_page,
+                "per_page": per_page,
+                "author": clean_author,
+                "since": clean_since,
+                "until": clean_until,
+                "paginate": paginate,
+            },
         )
         cached = self._cache.get(cache_key)
         if cached is not None:
             return cached
 
-        params: dict[str, Any] = {"per_page": min(50, max(1, limit))}
-        if branch:
-            params["sha"] = branch
-        data = self._get_json(
-            f"{GITHUB_API_BASE}/repos/{owner}/{repo}/commits",
-            params=params,
-            context_msg=f"{repo_slug} commits",
-        )
-        commits = [
-            {
-                "sha": c.get("sha", ""),
-                "short_sha": (c.get("sha") or "")[:7],
-                "message": ((c.get("commit") or {}).get("message") or "").strip(),
-                "author": ((c.get("commit") or {}).get("author") or {}).get("name")
-                or ((c.get("author") or {}).get("login") or "Unknown"),
-                "date": ((c.get("commit") or {}).get("author") or {}).get("date"),
-                "html_url": c.get("html_url", ""),
-            }
-            for c in (data if isinstance(data, list) else [])
-        ]
+        single_page_mode = per_page is not None or not paginate or start_page > 1
+        commits: list[dict[str, Any]] = []
+
+        if single_page_mode:
+            page_size = min(100, max(1, int(per_page if per_page is not None else target_limit)))
+            params: dict[str, Any] = {"per_page": page_size, "page": start_page}
+            if branch:
+                params["sha"] = branch
+            if clean_author:
+                params["author"] = clean_author
+            if clean_since:
+                params["since"] = clean_since
+            if clean_until:
+                params["until"] = clean_until
+            data = self._get_json(
+                f"{GITHUB_API_BASE}/repos/{owner}/{repo}/commits",
+                params=params,
+                context_msg=f"{repo_slug} commits page {start_page}",
+            )
+            if isinstance(data, list):
+                commits = [self._normalize_commit_record(c) for c in data if isinstance(c, dict)]
+        else:
+            current_page = 1
+            max_pages = 3
+            while len(commits) < target_limit and current_page <= max_pages:
+                remaining = target_limit - len(commits)
+                page_size = min(100, max(1, remaining))
+                params = {"per_page": page_size, "page": current_page}
+                if branch:
+                    params["sha"] = branch
+                if clean_author:
+                    params["author"] = clean_author
+                if clean_since:
+                    params["since"] = clean_since
+                if clean_until:
+                    params["until"] = clean_until
+                data = self._get_json(
+                    f"{GITHUB_API_BASE}/repos/{owner}/{repo}/commits",
+                    params=params,
+                    context_msg=f"{repo_slug} commits page {current_page}",
+                )
+                batch = [
+                    self._normalize_commit_record(c)
+                    for c in (data if isinstance(data, list) else [])
+                    if isinstance(c, dict)
+                ]
+                commits.extend(batch)
+                if len(batch) < page_size:
+                    break
+                current_page += 1
+
+        commits = commits[:target_limit] if not single_page_mode else commits
         self._cache.set(cache_key, commits, ttl=90.0)
         return commits
+
+    def summarize_commit_history(
+        self,
+        owner: str,
+        repo: str,
+        branch: str | None = None,
+        *,
+        limit: int = 50,
+        page: int = 1,
+        per_page: int | None = None,
+        author: str | None = None,
+    ) -> dict[str, Any]:
+        """Retrieve commit history with contributor and date-range aggregation."""
+        requested_per_page = (
+            min(100, max(1, int(per_page)))
+            if per_page is not None
+            else min(100, max(1, int(limit)))
+        )
+        commits = self.get_commit_history(
+            owner,
+            repo,
+            branch=branch,
+            limit=limit,
+            page=page,
+            per_page=per_page,
+            author=author,
+        )
+        contributor_stats: dict[str, dict[str, Any]] = {}
+        dates: list[str] = []
+        for item in commits:
+            author_name = str(item.get("author") or "Unknown")
+            author_login = str(item.get("author_login") or "")
+            key = (author_login or author_name).lower()
+            commit_date = item.get("date")
+            if isinstance(commit_date, str) and commit_date:
+                dates.append(commit_date)
+            entry = contributor_stats.get(key)
+            if entry is None:
+                contributor_stats[key] = {
+                    "author": author_name,
+                    "author_login": author_login or None,
+                    "commit_count": 1,
+                    "latest_commit_date": commit_date,
+                }
+            else:
+                entry["commit_count"] += 1
+
+        contributors = sorted(
+            contributor_stats.values(),
+            key=lambda row: (-int(row["commit_count"]), str(row["author"]).lower()),
+        )
+        has_more = (
+            len(commits) == requested_per_page
+            if (per_page is not None or page > 1)
+            else len(commits) >= min(250, max(1, int(limit)))
+        )
+        return {
+            "repository": f"{owner}/{repo}",
+            "branch": branch or "default",
+            "page": max(1, int(page)),
+            "per_page": per_page or min(250, max(1, int(limit))),
+            "total_returned": len(commits),
+            "has_more": has_more,
+            "date_range": {
+                "latest": dates[0] if dates else None,
+                "earliest": dates[-1] if dates else None,
+            },
+            "contributors": contributors[:25],
+            "commits": commits,
+        }
 
     def get_commit_details(self, owner: str, repo: str, sha: str) -> dict[str, Any]:
         self._authorize_operation("get_commit_details", owner=owner, repo=repo)

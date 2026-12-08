@@ -14,6 +14,7 @@ import {
   AgentIcon,
   ChatIcon,
   FlagIcon,
+  GaugeIcon,
   HistoryIcon,
   LogoIcon,
   OverviewIcon,
@@ -220,6 +221,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(
     const navItems = [
       { id: "chat" as NavView, label: "AI Assistant", icon: ChatIcon },
       { id: "overview" as NavView, label: "Overview", icon: OverviewIcon },
+      { id: "audit" as NavView, label: "Repo Audit", icon: GaugeIcon },
       { id: "prs" as NavView, label: "Pull Requests", icon: PrIcon },
       { id: "agents" as NavView, label: "Agents", icon: AgentIcon },
       { id: "history" as NavView, label: "Review History", icon: HistoryIcon },
