@@ -103,3 +103,10 @@ test("AuditDashboardPage and Sidebar are wired properly in source", () => {
   assert.match(pageSrc, /Export Markdown/);
   assert.match(pageSrc, /chat-scroll-container/);
 });
+
+test("global CSS insets select dropdown arrow cleanly from right border", () => {
+  const cssSrc = fs.readFileSync(new URL("../index.css", import.meta.url), "utf8");
+  assert.match(cssSrc, /select:not\(\[multiple\]\):not\(\[size\]\)/);
+  assert.match(cssSrc, /background-position:\s*right\s+0\.85rem\s+center/);
+  assert.match(cssSrc, /padding-right:\s*2\.5rem/);
+});
