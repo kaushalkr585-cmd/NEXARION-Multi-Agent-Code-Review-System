@@ -98,8 +98,13 @@ export function resizeTextareaElement(
   }
 
   if (!rawValue || (!rawValue.includes("\n") && !rawValue.trim())) {
+    textarea.style.minHeight = `${bounds.minHeight}px`;
+    textarea.style.maxHeight = `${bounds.maxHeight}px`;
     textarea.style.height = `${bounds.minHeight}px`;
     textarea.style.overflowY = "hidden";
+    if (typeof textarea.scrollTop === "number" && textarea.scrollTop !== 0) {
+      textarea.scrollTop = 0;
+    }
     return {
       heightPx: bounds.minHeight,
       overflowY: "hidden",
@@ -110,6 +115,8 @@ export function resizeTextareaElement(
   }
 
   // Collapse to "auto" to read exact content scrollHeight without clipping
+  textarea.style.minHeight = `${bounds.minHeight}px`;
+  textarea.style.maxHeight = `${bounds.maxHeight}px`;
   textarea.style.height = "auto";
   const measured = Math.max(textarea.scrollHeight, bounds.minHeight);
   const nextHeight = Math.min(measured, bounds.maxHeight);
@@ -117,6 +124,9 @@ export function resizeTextareaElement(
 
   textarea.style.height = `${nextHeight}px`;
   textarea.style.overflowY = isOverflowing ? "auto" : "hidden";
+  if (!isOverflowing && typeof textarea.scrollTop === "number" && textarea.scrollTop !== 0) {
+    textarea.scrollTop = 0;
+  }
 
   return {
     heightPx: nextHeight,

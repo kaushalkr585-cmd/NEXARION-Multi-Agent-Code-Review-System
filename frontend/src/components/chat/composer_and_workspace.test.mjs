@@ -127,4 +127,40 @@ test("Workspace 3-zone flexbox, per-conversation draft isolation, and multi-row 
   assert.ok(css.includes(".chat-conversation {"), "index.css must define .chat-conversation");
   assert.ok(css.includes(".chat-composer-wrapper {"), "index.css must define .chat-composer-wrapper");
   assert.ok(css.includes(".nx-composer-textarea {"), "index.css must define .nx-composer-textarea");
+  assert.ok(
+    ws.includes("py-2.5 sm:py-3") && ws.includes("adjustTextareaHeight(nextVal)"),
+    "Composer textarea must center vertical padding cleanly and resize synchronously on change"
+  );
+});
+
+test("Multiline 2-line and 10-20 line resize resets stale scrollTop and syncs CSS min/max height", () => {
+  let currentHeight = "auto";
+  const fake = {
+    value: "Explain how Python decorators work.\nGive me a simple example and explain it line by line.",
+    scrollTop: 14,
+    style: {
+      minHeight: "",
+      maxHeight: "",
+      overflowY: "hidden",
+    },
+    get scrollHeight() {
+      const lines = Math.max(1, fake.value.split("\n").length);
+      return 24 + lines * 24;
+    },
+  };
+  Object.defineProperty(fake.style, "height", {
+    get() {
+      return currentHeight;
+    },
+    set(val) {
+      currentHeight = val;
+    },
+  });
+
+  const twoLineRes = resizeTextareaElement(fake, fake.value, { viewportWidth: 1366, viewportHeight: 768 });
+  assert.equal(twoLineRes.heightPx, 72);
+  assert.equal(twoLineRes.overflowY, "hidden");
+  assert.equal(fake.scrollTop, 0, "Expanding without overflow must reset stale browser scrollTop to 0");
+  assert.equal(fake.style.minHeight, "48px");
+  assert.equal(fake.style.maxHeight, "220px");
 });

@@ -519,9 +519,13 @@ export const AIConversationWorkspace: React.FC<AIConversationWorkspaceProps> = R
     [guardOverflowAncestors]
   );
 
-  const adjustTextareaHeight = useCallback(() => {
-    resizeTextareaElement(textareaRef.current, input, getCurrentViewportBounds());
-  }, [input]);
+  const adjustTextareaHeight = useCallback(
+    (valueOverride?: string) => {
+      const valueToMeasure = valueOverride ?? input;
+      resizeTextareaElement(textareaRef.current, valueToMeasure, getCurrentViewportBounds());
+    },
+    [input]
+  );
 
   const adjustEditTextareaHeight = useCallback(() => {
     if (!editTextareaRef.current) return;
@@ -1630,16 +1634,22 @@ export const AIConversationWorkspace: React.FC<AIConversationWorkspaceProps> = R
               <textarea
                 ref={textareaRef}
                 value={input}
-                onChange={(e) => setInput(e.target.value)}
-                onPaste={() => {
-                  requestAnimationFrame(() => adjustTextareaHeight());
+                onChange={(e) => {
+                  const nextVal = e.target.value;
+                  setInput(nextVal);
+                  adjustTextareaHeight(nextVal);
+                }}
+                onPaste={(e) => {
+                  const target = e.currentTarget;
+                  requestAnimationFrame(() => adjustTextareaHeight(target.value));
                 }}
                 onKeyDown={handleKeyDown}
                 onCompositionStart={() => {
                   isComposingRef.current = true;
                 }}
-                onCompositionEnd={() => {
+                onCompositionEnd={(e) => {
                   isComposingRef.current = false;
+                  adjustTextareaHeight(e.currentTarget.value);
                 }}
                 placeholder={
                   githubMode
@@ -1652,7 +1662,7 @@ export const AIConversationWorkspace: React.FC<AIConversationWorkspaceProps> = R
                 }
                 rows={1}
                 disabled={isSending}
-                className="nx-composer-textarea w-full min-w-0 box-border bg-transparent text-white placeholder-neutral-500 placeholder:truncate text-sm sm:text-[15px] leading-6 px-2 py-2 min-h-[44px] sm:min-h-[48px] max-h-[180px] sm:max-h-[220px] resize-none focus:outline-none overflow-x-hidden block"
+                className="nx-composer-textarea w-full min-w-0 box-border bg-transparent text-white placeholder-neutral-500 placeholder:truncate font-sans text-sm sm:text-[15px] leading-6 px-2 py-2.5 sm:py-3 min-h-[44px] sm:min-h-[48px] resize-none focus:outline-none overflow-x-hidden block"
               />
             </div>
 
