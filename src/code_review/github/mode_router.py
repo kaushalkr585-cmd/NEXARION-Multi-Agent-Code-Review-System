@@ -25,6 +25,46 @@ class UserIntent(StrEnum):
     GITHUB_PR_OPERATION = "github_pr_operation"
 
 
+class SemanticIntent(StrEnum):
+    GENERAL_CONVERSATION = "general_conversation"
+    GREETING = "greeting"
+    CASUAL_DISCUSSION = "casual_discussion"
+    KNOWLEDGE_QUESTION = "knowledge_question"
+    CODING_QUESTION = "coding_question"
+    CODE_GENERATION = "code_generation"
+    CODE_DEBUGGING = "code_debugging"
+    CODE_EXPLANATION = "code_explanation"
+    REPOSITORY_INSPECTION = "repository_inspection"
+    SECURITY_AUDIT = "security_audit"
+    PULL_REQUEST_REVIEW = "pull_request_review"
+    GITHUB_ACTION = "github_action"
+    DEPLOYMENT_DISCUSSION = "deployment_discussion"
+    PROJECT_DISCUSSION = "project_discussion"
+    CLARIFICATION_REQUIRED = "clarification_required"
+
+
+@dataclass(frozen=True)
+class IntentClassificationResult:
+    semantic_intent: SemanticIntent
+    route_intent: UserIntent
+    requires_external_tools: bool = False
+    needs_clarification: bool = False
+    clarification_message: str | None = None
+    resolved_from_context: bool = False
+    confidence: float = 0.9
+    reason: str = ""
+
+
+@dataclass(frozen=True)
+class ToolRequirementCheck:
+    actual_goal: str
+    requires_external_info: bool
+    tool_necessary: bool
+    serves_request_directly: bool
+    approved: bool
+    reason: str
+
+
 EXPLICIT_REPO_RE = re.compile(r"\b([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)\b")
 GITHUB_URL_RE = re.compile(r"https?://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)")
 GITHUB_PR_URL_RE = re.compile(
@@ -34,8 +74,69 @@ GITHUB_PR_URL_RE = re.compile(
 
 CASUAL_GREETING_RE = re.compile(
     r"^\s*(?:hi|hello|hey|yo|sup|good morning|good afternoon|good evening|"
-    r"how are you|how's it going|what's up|thanks|thank you|ok|okay|bye)"
-    r"(?:[\s,!]+(?:there|nexarion|how are you|how's it going|what's up|man|bro|team))?[!.? ]*$",
+    r"how are you(?: doing)?|how's it going|what's up|wassup|namaste|"
+    r"kaise ho|kya haal(?: hai)?|sab theek|thanks|thank you|thx|ty|ok|okay|cool|nice|awesome|great|bye)"
+    r"(?:[\s,!]+(?:there|nexarion|how are you(?: doing)?|how's it going|what's up|man|bro|bhai|yaar|team))?[!.? ]*$",
+    re.IGNORECASE,
+)
+
+_SHORTHAND_REPLACEMENTS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"\bu\b", re.IGNORECASE), "you"),
+    (re.compile(r"\bur\b", re.IGNORECASE), "your"),
+    (re.compile(r"\br\b", re.IGNORECASE), "are"),
+    (re.compile(r"\bpls\b|\bplz\b", re.IGNORECASE), "please"),
+    (re.compile(r"\bthx\b|\bty\b", re.IGNORECASE), "thanks"),
+    (re.compile(r"\b(?:deployd|deploued|deploied|deloyed)\b", re.IGNORECASE), "deployed"),
+    (re.compile(r"\b(?:repositary|repositry|respository)\b", re.IGNORECASE), "repository"),
+    (re.compile(r"\b(?:vulnerablity|vulns)\b", re.IGNORECASE), "vulnerability"),
+)
+
+_DEPLOYMENT_CHATTER_RE = re.compile(
+    r"\b(?:i|we)?\s*(?:have|already|finally|just)?\s*(?:deployed|launched|shipped|hosted|published)\s+"
+    r"(?:you|nexarion|it|the app|my app|this)\b"
+    r"|\banyone\s+can\s+(?:test|try|use|access)\s+(?:you|nexarion|it)\b"
+    r"|\b(?:you|nexarion|it)(?:'s|\s+is|\s+are)\s+(?:live|deployed|online|up|running)\s*(?:now|already)?\b"
+    r"|\bdeploy\s+kar\s+diya\b|\blive\s+ho\s+gaya\b|\btest\s+kar\s+sakte\b",
+    re.IGNORECASE,
+)
+
+_TROUBLESHOOTING_QUESTION_RE = re.compile(
+    r"\b(?:is\s+failing|keeps?\s+failing|not\s+working|returning\s+\d{3}|"
+    r"what\s+should\s+i\s+check|why\s+is\s+(?:my|the)\b|how\s+(?:do\s+i|to)\s+(?:fix|debug|troubleshoot|solve))\b",
+    re.IGNORECASE,
+)
+
+_ASSISTANT_PROJECT_DISCUSSION_RE = re.compile(
+    r"\b(?:improve|upgrade|optimize|make)\s+(?:your|nexarion(?:'s)?)\s+"
+    r"(?:ui|ux|design|performance|speed|responses?|prompts?|architecture)\b"
+    r"|\bwhat\s+do\s+you\s+think\s+about\s+(?:my|our)\s+(?:project|app|idea|code|design)\b"
+    r"|\b(?:explain|describe|how\s+does)\s+(?:your|nexarion(?:'s)?)\s+"
+    r"(?:multi[- ]agent|architecture|system|pipeline|routing|agents?)\b"
+    r"|\bi\s+(?:want|would\s+like)\s+to\s+test\s+(?:you|nexarion)\b"
+    r"|\bhow\s+can\s+(?:i|someone|users?)\s+test\s+(?:you|nexarion)\b",
+    re.IGNORECASE,
+)
+
+_CODE_GENERATION_LEAD_RE = re.compile(
+    r"^\s*(?:write|create|build|generate|implement|code|make|draft|give\s+me)\s+"
+    r"(?:a|an|some|the)?\s*(?:[A-Za-z0-9_+#.-]+\s+){0,4}"
+    r"(?:function|script|class|endpoint|api|service|component|hook|query|program|algorithm|middleware|system|authentication)\b",
+    re.IGNORECASE,
+)
+
+_CODE_DEBUGGING_LEAD_RE = re.compile(
+    r"^\s*(?:why\s+is|fix|debug|troubleshoot|solve)\b|\b(?:error|exception|traceback|stack\s*trace|returning\s+\d{3}|status\s*\d{3}|crash(?:ing)?)\b",
+    re.IGNORECASE,
+)
+
+_AMBIGUOUS_CODE_REVIEW_RE = re.compile(
+    r"^\s*(?:can\s+you\s+|please\s+|could\s+you\s+)?(?:review|check|audit|analyze|find\s+(?:bugs|issues|security\s+vulnerabilities)\s+in)\s+"
+    r"(?:my|our|the)\s+(?:code|snippet|changes|app)\s*[.?!]*$",
+    re.IGNORECASE,
+)
+
+_HINGLISH_CASUAL_RE = re.compile(
+    r"\b(?:kya\s+haal|kaise\s+ho|theek\s+hai|mast\s+hai|sab\s+sahi|shukriya|dhanyavaad|bhai|yaar|chal\s+rha)\b",
     re.IGNORECASE,
 )
 
@@ -210,11 +311,27 @@ def extract_explicit_repo_slug(prompt: str) -> str | None:
     return None
 
 
+def _normalize_conversational_text(text: str) -> str:
+    """Normalize informal shorthand and common typos without altering code or URLs."""
+    normalized = (text or "").strip()
+    if not normalized:
+        return ""
+    for pattern, replacement in _SHORTHAND_REPLACEMENTS:
+        normalized = pattern.sub(replacement, normalized)
+    return normalized
+
+
 def looks_like_casual_chitchat(prompt: str) -> bool:
-    clean = (prompt or "").strip()
+    clean = _normalize_conversational_text(prompt)
     if not clean:
         return True
-    return bool(CASUAL_GREETING_RE.match(clean))
+    if CASUAL_GREETING_RE.match(clean):
+        return True
+    if _DEPLOYMENT_CHATTER_RE.search(clean):
+        return False
+    if _HINGLISH_CASUAL_RE.search(clean) and len(clean.split()) <= 10:
+        return True
+    return False
 
 
 class ChatModeResolver:
@@ -250,10 +367,30 @@ class ChatModeResolver:
 
 
 class IntentClassifier:
-    """Classifies user prompts carefully so educational/coding requests never trigger GitHub tools."""
+    """
+    Semantic, conversation-history-aware intent classifier with strict separation
+    between conversational/technical discussion and explicit GitHub/tool actions.
+    """
 
     @staticmethod
-    def classify(
+    def _has_explicit_github_action_cue(prose_lower: str) -> bool:
+        return any(
+            kw in prose_lower
+            for kw in (
+                "github",
+                "repository",
+                "repositories",
+                "repo",
+                "repos",
+                "pull request",
+                "codebase",
+                "workflow run",
+            )
+        ) or bool(re.search(r"\bpr\s*#?\d*\b", prose_lower))
+
+    @classmethod
+    def analyze(
+        cls,
         prompt: str,
         *,
         mode: ChatMode,
@@ -262,32 +399,164 @@ class IntentClassifier:
         explicit_repo: str | None = None,
         has_locked_repo: bool = False,
         known_repo_names: set[str] | list[str] | None = None,
-    ) -> UserIntent:
-        clean = (prompt or "").strip()
+        history: list[dict[str, str]] | None = None,
+    ) -> IntentClassificationResult:
+        raw_clean = (prompt or "").strip()
+        clean = _normalize_conversational_text(raw_clean)
         lower = clean.lower()
 
-        if looks_like_casual_chitchat(clean) and not explicit_repo:
-            return UserIntent.CASUAL_CHAT
+        if not raw_clean:
+            return IntentClassificationResult(
+                semantic_intent=SemanticIntent.GREETING,
+                route_intent=UserIntent.CASUAL_CHAT,
+                reason="Empty prompt treated as casual greeting.",
+            )
 
-        # Explicit repo slug passed by UI selection or GitHub URL in prompt
-        slug_in_prompt = extract_explicit_repo_slug(clean)
-        if explicit_repo or GITHUB_URL_RE.search(clean) or slug_in_prompt:
-            if GITHUB_PR_URL_RE.search(clean) or _TARGETED_PR_ACTION_RE.search(clean):
-                return UserIntent.GITHUB_PR_OPERATION
-            return UserIntent.GITHUB_REPO_INSPECTION
-
-        # User wants to analyze an attached diff or uploaded document directly
-        if diff_context and not _POSSESSIVE_REPO_RE.search(clean):
-            return UserIntent.ANALYZE_PROVIDED_CODE
-
-        # Inspect natural-language intent without letting string literals/comments inside pasted code blocks trigger GitHub
         prose_only = _FENCED_CODE_BLOCK_RE.sub(" ", clean).strip() or clean
         prose_lower = prose_only.lower()
+        has_gh_target_cue = cls._has_explicit_github_action_cue(prose_lower)
+        slug_in_prompt = extract_explicit_repo_slug(raw_clean)
+        has_pr_url = bool(GITHUB_PR_URL_RE.search(raw_clean))
+        has_gh_url = bool(GITHUB_URL_RE.search(raw_clean))
 
-        # Check explicit mention of a user's connected repository name paired with inspection/codebase verbs.
+        # 1. Greetings & casual / Hinglish / self-referential chatter NEVER invoke tools
+        if looks_like_casual_chitchat(clean) and not slug_in_prompt and not has_gh_url:
+            is_greeting = bool(
+                re.match(
+                    r"^\s*(?:hi|hello|hey|yo|sup|good\s+(?:morning|afternoon|evening)|namaste)\b",
+                    lower,
+                )
+            )
+            return IntentClassificationResult(
+                semantic_intent=SemanticIntent.GREETING
+                if is_greeting
+                else SemanticIntent.GENERAL_CONVERSATION,
+                route_intent=UserIntent.CASUAL_CHAT,
+                requires_external_tools=False,
+                reason="Conversational greeting or casual reply.",
+            )
+
+        # 2. Deployment chatter & live-testing excitement about Nexarion or user's app
+        # ("I deployed u already anyone can test u", "I deployed you", "Anyone can test you now")
+        # Only triggers repository inspection if user explicitly asks to inspect/check a repository.
+        recent_history = [m for m in (history or []) if (m.get("content") or "").strip()]
+        prior_turns = (
+            recent_history[:-1]
+            if recent_history
+            and recent_history[-1].get("role") == "user"
+            and (recent_history[-1].get("content") or "").strip() == raw_clean
+            else recent_history
+        )
+        if (
+            _DEPLOYMENT_CHATTER_RE.search(prose_only)
+            and not _REPO_TARGET_VERB_RE.search(prose_only)
+            and not _POSSESSIVE_REPO_RE.search(prose_only)
+            and not has_gh_url
+            and not _TROUBLESHOOTING_QUESTION_RE.search(prose_only)
+        ):
+            prior_deploy_ctx = any(
+                "deploy" in _normalize_conversational_text(m.get("content") or "").lower()
+                for m in prior_turns
+            )
+            return IntentClassificationResult(
+                semantic_intent=SemanticIntent.DEPLOYMENT_DISCUSSION,
+                route_intent=UserIntent.CASUAL_CHAT,
+                requires_external_tools=False,
+                resolved_from_context=prior_deploy_ctx and len(prose_only.split()) <= 7,
+                reason="Deployment or live availability update directed conversationally.",
+            )
+
+        # 3. Project / UI / Performance / Nexarion self-discussion & test-capability chat
+        # ("How can I improve your UI?", "How can I improve your performance?",
+        #  "What do you think about my project?", "Explain how your multi-agent architecture works",
+        #  "I want to test you")
+        if (
+            _ASSISTANT_PROJECT_DISCUSSION_RE.search(prose_only)
+            and not _POSSESSIVE_REPO_RE.search(prose_only)
+            and not _REPO_TARGET_VERB_RE.search(prose_only)
+            and not has_gh_url
+        ):
+            sem = (
+                SemanticIntent.KNOWLEDGE_QUESTION
+                if "architecture" in prose_lower or prose_lower.startswith("explain")
+                else SemanticIntent.CASUAL_DISCUSSION
+                if "test you" in prose_lower or "test nexarion" in prose_lower
+                else SemanticIntent.PROJECT_DISCUSSION
+            )
+            route = (
+                UserIntent.CASUAL_CHAT
+                if sem == SemanticIntent.CASUAL_DISCUSSION
+                else UserIntent.GENERAL_CODING
+            )
+            return IntentClassificationResult(
+                semantic_intent=sem,
+                route_intent=route,
+                requires_external_tools=False,
+                reason="Discussion about Nexarion or general project advice without tool request.",
+            )
+
+        # 4. Short conversational follow-ups resolved from recent history (coreference/pronouns)
+        word_count = len(prose_only.split())
+        if word_count <= 7 and prior_turns and not has_gh_target_cue and not has_gh_url and not slug_in_prompt:
+            prev_user = next(
+                (m["content"] for m in reversed(prior_turns) if m.get("role") == "user"),
+                "",
+            )
+            prev_asst = next(
+                (m["content"] for m in reversed(prior_turns) if m.get("role") == "assistant"),
+                "",
+            )
+            prev_user_norm = _normalize_conversational_text(prev_user)
+
+            # Follow-up like "It's live now." or "Anyone can try it." after deployment discussion
+            if _DEPLOYMENT_CHATTER_RE.search(prev_user_norm) or "deployed" in prev_user_norm.lower():
+                if re.search(
+                    r"\b(?:live|deployed|ready|test|try|check\s+it\s+out|online|running|done)\b",
+                    prose_lower,
+                ):
+                    return IntentClassificationResult(
+                        semantic_intent=SemanticIntent.DEPLOYMENT_DISCUSSION,
+                        route_intent=UserIntent.CASUAL_CHAT,
+                        requires_external_tools=False,
+                        resolved_from_context=True,
+                        reason="Follow-up resolved from prior deployment conversation.",
+                    )
+
+            # Numeric HTTP error / short clarification follow-up ("500.", "401 unauthorized")
+            if re.match(r"^\s*\d{3}(?:\s+\w+){0,4}[.!?]*$", prose_only) or (
+                _CODE_DEBUGGING_LEAD_RE.search(prev_user_norm)
+                or _TROUBLESHOOTING_QUESTION_RE.search(prev_user_norm)
+                or "error" in prev_asst.lower()
+            ):
+                if not _POSSESSIVE_REPO_RE.search(prose_only):
+                    return IntentClassificationResult(
+                        semantic_intent=SemanticIntent.CODE_DEBUGGING,
+                        route_intent=UserIntent.GENERAL_CODING,
+                        requires_external_tools=False,
+                        resolved_from_context=True,
+                        reason="Short troubleshooting follow-up resolved from conversation history.",
+                    )
+
+        # 5. Attached diff or uploaded document directly takes precedence unless repo explicitly targeted
+        if diff_context and not _POSSESSIVE_REPO_RE.search(prose_only) and not _REPO_TARGET_VERB_RE.search(prose_only):
+            sem = (
+                SemanticIntent.SECURITY_AUDIT
+                if any(w in prose_lower for w in ("security", "vulnerab", "audit"))
+                else SemanticIntent.CODE_DEBUGGING
+            )
+            return IntentClassificationResult(
+                semantic_intent=sem,
+                route_intent=UserIntent.ANALYZE_PROVIDED_CODE,
+                requires_external_tools=False,
+                reason="Analyzing user-attached diff directly.",
+            )
+
+        # 6. Known repo detection with strong anti-false-positive protection:
+        # Never treat words like "test", "app", or "nexarion" as repo references unless paired
+        # with explicit repository/codebase context (owner/repo slug or repo/codebase/inspect words).
         mentions_known_repo = False
         if known_repo_names and not _EDUCATIONAL_CONCEPT_RE.search(prose_only):
-            repo_action_cues = (
+            strong_repo_cues = (
                 "inspect",
                 "analyze",
                 "analyse",
@@ -299,7 +568,6 @@ class IntentClassifier:
                 "check",
                 "read",
                 "readme",
-                "explain",
                 "architecture",
                 "backend",
                 "frontend",
@@ -309,22 +577,45 @@ class IntentClassifier:
                 "repository",
                 "structure",
                 "files",
-                "bugs",
-                "security",
+                "vulnerab",
             )
-            if any(cue in prose_lower for cue in repo_action_cues):
+            weak_generic_repo_names = {
+                "test",
+                "tests",
+                "app",
+                "web",
+                "code",
+                "api",
+                "demo",
+                "ui",
+                "main",
+                "project",
+                "nexarion",
+            }
+            if any(cue in prose_lower for cue in strong_repo_cues):
                 for rname in known_repo_names:
                     short = rname.split("/")[-1].strip().lower()
-                    if len(short) >= 3 and re.search(rf"(?<![a-z0-9_]){re.escape(short)}(?![a-z0-9_])", prose_lower):
+                    if len(short) < 3:
+                        continue
+                    if re.search(rf"(?<![a-z0-9_]){re.escape(short)}(?![a-z0-9_])", prose_lower):
+                        if short in weak_generic_repo_names:
+                            # Require explicit codebase/repo phrasing alongside common words like "test" or "nexarion"
+                            if not any(
+                                rword in prose_lower
+                                for rword in ("repo", "repository", "codebase", "backend", "files", "readme", "pull request")
+                            ):
+                                continue
                         mentions_known_repo = True
                         break
 
         has_repo_list_ask = any(p in prose_lower for p in REPO_LIST_PHRASES)
-        has_targeted_pr = bool(_TARGETED_PR_ACTION_RE.search(prose_only)) and not bool(
+        has_targeted_pr = (has_pr_url or bool(_TARGETED_PR_ACTION_RE.search(prose_only))) and not bool(
             re.search(r"\bwhat\s+is\s+a\s+pull\s+request\b", prose_lower)
         )
         has_explicit_repo_target = bool(
-            mentions_known_repo
+            has_gh_url
+            or slug_in_prompt
+            or mentions_known_repo
             or _POSSESSIVE_REPO_RE.search(prose_only)
             or _REPO_TARGET_VERB_RE.search(prose_only)
             or _REPO_SCOPE_PHRASE_RE.search(prose_only)
@@ -334,19 +625,64 @@ class IntentClassifier:
                 and any(tok in prose_lower for tok in ("repo", "repository", "codebase", "github"))
             )
         )
-        # Guard: educational prompts like "explain git repository" or "what is a repository" stay educational.
+        # Guard educational prompts like "what is a git repository"
         if has_explicit_repo_target and re.search(
-            r"\b(?:what\s+is\s+(?:a|an)|how\s+does\s+(?:a|an))\s+(?:git\s+|github\s+)?(?:repo|repository|codebase)\b",
+            r"\b(?:what\s+is\s+(?:a|an)|how\s+does\s+(?:a|an)|explain\s+(?:what\s+)?(?:a|an)?)\s+"
+            r"(?:git\s+|github\s+)?(?:repo|repository|codebase)\b",
             prose_lower,
         ):
             has_explicit_repo_target = False
 
-        # Inline/pasted code analysis without any repo target stays local to the pasted code
-        if _PASTED_CODE_CUE_RE.search(clean) and not has_explicit_repo_target and not has_targeted_pr:
-            return UserIntent.ANALYZE_PROVIDED_CODE
+        # 7. Inline / pasted code analysis stays local (no GitHub calls)
+        if _PASTED_CODE_CUE_RE.search(raw_clean) and not has_explicit_repo_target and not has_targeted_pr:
+            sem = (
+                SemanticIntent.CODE_DEBUGGING
+                if _CODE_DEBUGGING_LEAD_RE.search(prose_only)
+                else SemanticIntent.SECURITY_AUDIT
+                if any(w in prose_lower for w in ("security", "vulnerab", "audit"))
+                else SemanticIntent.CODE_EXPLANATION
+                if prose_lower.startswith(("explain", "what does"))
+                else SemanticIntent.CODE_DEBUGGING
+            )
+            return IntentClassificationResult(
+                semantic_intent=sem,
+                route_intent=UserIntent.ANALYZE_PROVIDED_CODE,
+                requires_external_tools=False,
+                reason="Analyzing user-provided code/traceback inline.",
+            )
 
+        # 8. Educational GitHub concepts ("Explain GitHub OAuth", "What is a pull request?")
         if _EDUCATIONAL_CONCEPT_RE.search(prose_only) and not has_explicit_repo_target and not has_targeted_pr:
-            return UserIntent.EDUCATIONAL_GITHUB
+            return IntentClassificationResult(
+                semantic_intent=SemanticIntent.KNOWLEDGE_QUESTION,
+                route_intent=UserIntent.EDUCATIONAL_GITHUB,
+                requires_external_tools=False,
+                reason="Conceptual question about GitHub/Git workflows.",
+            )
+
+        # 9. Code generation, technical questions & debugging (NEVER unlock GitHub tools!)
+        if (
+            _CODE_GENERATION_LEAD_RE.search(prose_only)
+            and not has_explicit_repo_target
+            and not has_targeted_pr
+            and not has_repo_list_ask
+        ):
+            return IntentClassificationResult(
+                semantic_intent=SemanticIntent.CODE_GENERATION,
+                route_intent=UserIntent.GENERAL_CODING,
+                requires_external_tools=False,
+                reason="User requested code generation.",
+            )
+
+        if (
+            _TROUBLESHOOTING_QUESTION_RE.search(prose_only) or _CODE_DEBUGGING_LEAD_RE.search(prose_only)
+        ) and not has_explicit_repo_target and not has_targeted_pr and not has_repo_list_ask:
+            return IntentClassificationResult(
+                semantic_intent=SemanticIntent.CODE_DEBUGGING,
+                route_intent=UserIntent.GENERAL_CODING,
+                requires_external_tools=False,
+                reason="Troubleshooting or debugging question without repository target.",
+            )
 
         if (
             _EDUCATIONAL_LEAD_RE.search(prose_only)
@@ -355,35 +691,182 @@ class IntentClassifier:
             and not has_repo_list_ask
         ):
             if any(term in prose_lower for term in ("github", "pull request", "oauth", "webhook", "actions")):
-                return UserIntent.EDUCATIONAL_GITHUB
-            return UserIntent.GENERAL_CODING
+                return IntentClassificationResult(
+                    semantic_intent=SemanticIntent.KNOWLEDGE_QUESTION,
+                    route_intent=UserIntent.EDUCATIONAL_GITHUB,
+                    requires_external_tools=False,
+                    reason="Educational GitHub question.",
+                )
+            return IntentClassificationResult(
+                semantic_intent=SemanticIntent.KNOWLEDGE_QUESTION
+                if prose_lower.startswith(("explain", "what is", "what are"))
+                else SemanticIntent.CODING_QUESTION,
+                route_intent=UserIntent.GENERAL_CODING,
+                requires_external_tools=False,
+                reason="Technical explanation or coding how-to question.",
+            )
 
+        # 10. Explicit GitHub PR review / repo list / repository inspection
         if has_repo_list_ask:
-            return UserIntent.GITHUB_REPO_LIST
+            return IntentClassificationResult(
+                semantic_intent=SemanticIntent.GITHUB_ACTION,
+                route_intent=UserIntent.GITHUB_REPO_LIST,
+                requires_external_tools=True,
+                reason="User explicitly asked to list their GitHub repositories.",
+            )
 
         if has_targeted_pr:
-            return UserIntent.GITHUB_PR_OPERATION
+            return IntentClassificationResult(
+                semantic_intent=SemanticIntent.PULL_REQUEST_REVIEW,
+                route_intent=UserIntent.GITHUB_PR_OPERATION,
+                requires_external_tools=True,
+                reason="User explicitly requested pull request analysis.",
+            )
 
         if has_explicit_repo_target:
-            return UserIntent.GITHUB_REPO_INSPECTION
+            sem = (
+                SemanticIntent.SECURITY_AUDIT
+                if any(w in prose_lower for w in ("security", "vulnerab", "audit"))
+                else SemanticIntent.REPOSITORY_INSPECTION
+            )
+            return IntentClassificationResult(
+                semantic_intent=sem,
+                route_intent=UserIntent.GITHUB_REPO_INSPECTION,
+                requires_external_tools=True,
+                reason="User explicitly requested GitHub repository inspection.",
+            )
 
-        # Inside explicit GitHub Mode only, handle locked-repo follow-ups and repo-project asks
-        if mode == "github":
-            if _GITHUB_MODE_PROJECT_RE.search(prose_only):
-                return UserIntent.GITHUB_REPO_INSPECTION
-            if has_locked_repo and not _EDUCATIONAL_LEAD_RE.search(prose_only):
-                if any(cue in prose_lower for cue in _LOCKED_REPO_FOLLOWUP_CUES):
-                    if "pull request" in prose_lower or re.search(r"\bprs?\b", prose_lower):
-                        return UserIntent.GITHUB_PR_OPERATION
-                    return UserIntent.GITHUB_REPO_INSPECTION
+        # 11. Explicit UI-selected repo (`explicit_repo`) or locked repo in GitHub Mode:
+        # IMPORTANT: Only apply when the prompt actually requests code/file/security/repo inspection
+        # rather than unrelated conversational or general knowledge turns!
+        if explicit_repo or (mode == "github" and has_locked_repo):
+            if mode == "github" and _GITHUB_MODE_PROJECT_RE.search(prose_only):
+                return IntentClassificationResult(
+                    semantic_intent=SemanticIntent.REPOSITORY_INSPECTION,
+                    route_intent=UserIntent.GITHUB_REPO_INSPECTION,
+                    requires_external_tools=True,
+                    reason="Explicit project inspection inside GitHub mode.",
+                )
+            has_repo_followup = any(cue in prose_lower for cue in _LOCKED_REPO_FOLLOWUP_CUES)
+            pronoun_repo_followup = bool(
+                re.search(r"\b(?:that\s+repo|this\s+repo|that\s+pr|in\s+there|in\s+it)\b", prose_lower)
+            )
+            if (has_repo_followup or pronoun_repo_followup or explicit_repo) and (
+                has_gh_target_cue
+                or pronoun_repo_followup
+                or any(
+                    v in prose_lower
+                    for v in ("inspect", "audit", "vulnerabilit", "readme", "entrypoint", "entry point", "commit", "branch", "files", "file")
+                )
+            ):
+                if "pull request" in prose_lower or re.search(r"\bprs?\b", prose_lower):
+                    return IntentClassificationResult(
+                        semantic_intent=SemanticIntent.PULL_REQUEST_REVIEW,
+                        route_intent=UserIntent.GITHUB_PR_OPERATION,
+                        requires_external_tools=True,
+                        resolved_from_context=True,
+                        reason="Contextual PR follow-up against locked GitHub repo.",
+                    )
+                return IntentClassificationResult(
+                    semantic_intent=SemanticIntent.REPOSITORY_INSPECTION,
+                    route_intent=UserIntent.GITHUB_REPO_INSPECTION,
+                    requires_external_tools=True,
+                    resolved_from_context=True,
+                    reason="Contextual repo follow-up against selected/locked repository.",
+                )
 
+        # 12. Uploaded document analysis (local RAG, zero GitHub calls)
         if document_context:
-            return UserIntent.ANALYZE_PROVIDED_CODE
+            return IntentClassificationResult(
+                semantic_intent=SemanticIntent.CODE_EXPLANATION,
+                route_intent=UserIntent.ANALYZE_PROVIDED_CODE,
+                requires_external_tools=False,
+                reason="Answering based on attached conversation document.",
+            )
+
+        # 13. Ambiguous generic code-review asks with NO pasted code, diff, doc, or repo target
+        if _AMBIGUOUS_CODE_REVIEW_RE.search(prose_only) and not has_gh_target_cue:
+            return IntentClassificationResult(
+                semantic_intent=SemanticIntent.CLARIFICATION_REQUIRED,
+                route_intent=UserIntent.GENERAL_CODING,
+                requires_external_tools=False,
+                needs_clarification=True,
+                clarification_message=(
+                    "I'd be happy to review your code! Please paste the code snippet, "
+                    "attach a file or diff, or name the GitHub repository you'd like me to inspect."
+                ),
+                reason="Code review requested without code, attachment, or target repository.",
+            )
 
         if "github" in lower or "pull request" in lower:
-            return UserIntent.EDUCATIONAL_GITHUB
+            return IntentClassificationResult(
+                semantic_intent=SemanticIntent.KNOWLEDGE_QUESTION,
+                route_intent=UserIntent.EDUCATIONAL_GITHUB,
+                requires_external_tools=False,
+                reason="General GitHub discussion without repository operation.",
+            )
 
-        return UserIntent.GENERAL_CODING
+        # 14. Short conversational statements vs default coding chat
+        if not any(
+            tech in prose_lower
+            for tech in (
+                "python",
+                "javascript",
+                "typescript",
+                "java",
+                "sql",
+                "fastapi",
+                "react",
+                "code",
+                "bug",
+                "function",
+                "class",
+                "api",
+                "error",
+                "server",
+                "database",
+                "docker",
+                "css",
+                "html",
+            )
+        ) and len(prose_only.split()) <= 12:
+            return IntentClassificationResult(
+                semantic_intent=SemanticIntent.GENERAL_CONVERSATION,
+                route_intent=UserIntent.CASUAL_CHAT,
+                requires_external_tools=False,
+                reason="Short general conversational turn.",
+            )
+
+        return IntentClassificationResult(
+            semantic_intent=SemanticIntent.CODING_QUESTION,
+            route_intent=UserIntent.GENERAL_CODING,
+            requires_external_tools=False,
+            reason="Default technical/coding assistant turn without external tool activation.",
+        )
+
+    @classmethod
+    def classify(
+        cls,
+        prompt: str,
+        *,
+        mode: ChatMode,
+        diff_context: str | None = None,
+        document_context: str | None = None,
+        explicit_repo: str | None = None,
+        has_locked_repo: bool = False,
+        known_repo_names: set[str] | list[str] | None = None,
+        history: list[dict[str, str]] | None = None,
+    ) -> UserIntent:
+        return cls.analyze(
+            prompt,
+            mode=mode,
+            diff_context=diff_context,
+            document_context=document_context,
+            explicit_repo=explicit_repo,
+            has_locked_repo=has_locked_repo,
+            known_repo_names=known_repo_names,
+            history=history,
+        ).route_intent
 
 
 @dataclass(frozen=True)
@@ -578,6 +1061,10 @@ class ToolRoutePlan:
     intent: UserIntent
     guard: GitHubGuardDecision
     initial_status: dict[str, str]
+    semantic_intent: SemanticIntent = SemanticIntent.GENERAL_CONVERSATION
+    classification: IntentClassificationResult | None = None
+    tool_check: ToolRequirementCheck | None = None
+    clarification_message: str | None = None
 
     @property
     def use_github_orchestrator(self) -> bool:
@@ -594,6 +1081,38 @@ class ToolRoutePlan:
     @property
     def persist_repo_context(self) -> bool:
         return self.guard.persist_repo_context
+
+
+class ToolRequirementValidator:
+    """
+    Phase 3 / Rule 3 pre-execution justification check verifying that external
+    tools are genuinely required before unlocking GitHub APIs or agent pipelines.
+    """
+
+    @staticmethod
+    def validate(classification: IntentClassificationResult) -> ToolRequirementCheck:
+        github_route_intents = {
+            UserIntent.GITHUB_REPO_LIST,
+            UserIntent.GITHUB_PR_OPERATION,
+            UserIntent.GITHUB_REPO_INSPECTION,
+        }
+        requires_external = (
+            classification.requires_external_tools
+            and classification.route_intent in github_route_intents
+            and not classification.needs_clarification
+        )
+        return ToolRequirementCheck(
+            actual_goal=classification.reason or classification.semantic_intent.value,
+            requires_external_info=requires_external,
+            tool_necessary=requires_external,
+            serves_request_directly=requires_external,
+            approved=requires_external,
+            reason=(
+                "External GitHub tools justified by explicit repository/PR intent."
+                if requires_external
+                else f"Tools withheld for {classification.semantic_intent.value}: conversational/local response suffices."
+            ),
+        )
 
 
 class ToolExecutionRouter:
@@ -648,6 +1167,7 @@ class ToolExecutionRouter:
         document_context: str | None = None,
         explicit_repo: str | None = None,
         has_locked_repo: bool = False,
+        history: list[dict[str, str]] | None = None,
     ) -> ToolRoutePlan:
         mode = ChatModeResolver.resolve(mode=requested_mode, github_mode=legacy_github_mode)
         # In Normal Mode, never treat a prior locked repo context as implicit GitHub intent
@@ -655,7 +1175,7 @@ class ToolExecutionRouter:
         effective_explicit_repo = explicit_repo if (mode == "github" or explicit_repo) else None
         known_repos = ToolExecutionRouter._collect_known_repo_names(db, user)
 
-        intent = IntentClassifier.classify(
+        classification = IntentClassifier.analyze(
             prompt,
             mode=mode,
             diff_context=diff_context,
@@ -663,6 +1183,19 @@ class ToolExecutionRouter:
             explicit_repo=effective_explicit_repo,
             has_locked_repo=effective_locked_repo,
             known_repo_names=known_repos,
+            history=history,
+        )
+        tool_check = ToolRequirementValidator.validate(classification)
+        intent = (
+            classification.route_intent
+            if tool_check.approved
+            or classification.route_intent
+            not in {
+                UserIntent.GITHUB_REPO_LIST,
+                UserIntent.GITHUB_PR_OPERATION,
+                UserIntent.GITHUB_REPO_INSPECTION,
+            }
+            else UserIntent.GENERAL_CODING
         )
 
         guard = GitHubToolGuard.authorize(
@@ -688,4 +1221,8 @@ class ToolExecutionRouter:
             intent=intent,
             guard=guard,
             initial_status=initial_status,
+            semantic_intent=classification.semantic_intent,
+            classification=classification,
+            tool_check=tool_check,
+            clarification_message=classification.clarification_message,
         )

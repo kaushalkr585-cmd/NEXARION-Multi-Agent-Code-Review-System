@@ -266,6 +266,12 @@ def _resolve_conversation_route_plan(
         except Exception:
             has_locked_repo = False
 
+    conv_history = (
+        [{"role": m.role, "content": m.content} for m in (conversation.messages or [])[-12:]]
+        if conversation is not None
+        else None
+    )
+
     return ToolExecutionRouter.plan_chat_request(
         prompt=prompt,
         requested_mode=resolved_mode,
@@ -276,6 +282,7 @@ def _resolve_conversation_route_plan(
         document_context=document_context,
         explicit_repo=explicit_repo,
         has_locked_repo=has_locked_repo,
+        history=conv_history,
     )
 
 
@@ -444,7 +451,23 @@ def _build_system_prompt(
         "Do not add an unnecessary identity introduction, developer attribution, model name, or "
         "identity disclaimer to ordinary coding, debugging, explanation, or review questions.\n"
         "- Conversational Memory: Maintain consistency in factual identity across turns while "
-        "allowing natural variation in phrasing based on conversation history."
+        "allowing natural variation in phrasing based on conversation history.\n\n"
+        "INTENT INTERPRETATION & INTEGRATION RESTRAINT POLICY:\n"
+        "- Your primary responsibility is to understand the user's actual intention before "
+        "responding or performing actions.\n"
+        "- Strictly distinguish between discussing a technical subject, asking a technical "
+        "question, requesting code generation, requesting local code analysis, and explicitly "
+        "asking to execute an external GitHub or repository action.\n"
+        "- Do not interpret casual updates (such as deployment announcements or live testing "
+        "messages), project discussions, or ordinary technical questions as requests to invoke "
+        "tools, repository discovery, PR review, or autonomous inspection agents.\n"
+        "- Connected integrations are available capabilities, not mandatory actions. For ordinary "
+        "conversations, respond naturally and directly without starting workflows or mentioning "
+        "internal tool-routing decisions.\n"
+        "- For ambiguous requests, use conversation context first and ask a concise clarification "
+        "only when necessary.\n"
+        "- Never fabricate tool execution or claim to have inspected files or repositories that "
+        "you have not actually accessed."
     )
     if diff_context:
         prompt += f"\n\nActive Diff Context:\n```diff\n{diff_context[:8000]}\n```"
@@ -2593,6 +2616,7 @@ def _create_streaming_response(
                         document_context=document_context,
                         explicit_repo=github_repo,
                         has_locked_repo=has_locked_repo,
+                        history=history,
                     )
             except Exception as plan_err:
                 logger.warning("Fallback chat route planning failed: %s", plan_err)
@@ -2601,6 +2625,7 @@ def _create_streaming_response(
                     requested_mode="normal",
                     diff_context=diff_context,
                     document_context=document_context,
+                    history=history,
                 )
 
         def _record_perf() -> None:
@@ -2664,37 +2689,47 @@ def _create_streaming_response(
         )
 
         try:
-            if active_provider not in ("ollama", "nvidia", "llm"):
-                raise ValueError(f"unsupported ai model provider: {active_provider}")
+            if not resolved_plan.clarification_message:
+                if active_provider not in ("ollama", "nvidia", "llm"):
+                    raise ValueError(f"unsupported ai model provider: {active_provider}")
 
-            client = get_llm_client(
-                provider=active_provider,
-                model=model,
-                timeout=120.0 if resolved_plan.use_github_orchestrator else settings.llm_timeout_seconds,
-            )
+                client = get_llm_client(
+                    provider=active_provider,
+                    model=model,
+                    timeout=120.0
+                    if resolved_plan.use_github_orchestrator
+                    else settings.llm_timeout_seconds,
+                )
 
-            # Avoid extra synchronous /models TLS roundtrip on real pooled clients;
-            # preserve is_available() for mocked clients in tests.
-            if isinstance(client, (NemotronClient, OllamaClient)):
-                client.validate_config()
-            elif not client.is_available():
-                raise ConnectionError(f"Service unavailable for provider: {active_provider}")
+                # Avoid extra synchronous /models TLS roundtrip on real pooled clients;
+                # preserve is_available() for mocked clients in tests.
+                if isinstance(client, (NemotronClient, OllamaClient)):
+                    client.validate_config()
+                elif not client.is_available():
+                    raise ConnectionError(f"Service unavailable for provider: {active_provider}")
 
-            effective_model = getattr(client, "model", model or effective_model)
-            system_prompt = _build_system_prompt(
-                diff_context=diff_context,
-                document_context=document_context,
-                memory_context=None if resolved_plan.use_github_orchestrator else memory_context,
-                selection_context=selection_context,
-                provider=active_provider,
-                model=effective_model,
-                user_query=last_prompt,
-            )
-            trimmed_history = _trim_chat_history(history, max_turns=8, max_total_chars=16000)
+                effective_model = getattr(client, "model", model or effective_model)
+                system_prompt = _build_system_prompt(
+                    diff_context=diff_context,
+                    document_context=document_context,
+                    memory_context=None if resolved_plan.use_github_orchestrator else memory_context,
+                    selection_context=selection_context,
+                    provider=active_provider,
+                    model=effective_model,
+                    user_query=last_prompt,
+                )
+                trimmed_history = _trim_chat_history(history, max_turns=8, max_total_chars=16000)
 
             t_model_start = time.perf_counter()
 
-            if resolved_plan.use_github_orchestrator:
+            if resolved_plan.clarification_message:
+                yield _sse("status", resolved_plan.initial_status)
+                ttft = time.perf_counter() - t0
+                clarify_chunk = resolved_plan.clarification_message
+                chunks.append(clarify_chunk)
+                token_count = 1
+                yield _sse("token", {"chunk": clarify_chunk})
+            elif resolved_plan.use_github_orchestrator:
                 # Try durable checkpointed background job execution for full repository-wide inspections
                 durable_job_id: str | None = None
                 durable_repo_info: tuple[str, str, str] | None = None
@@ -3586,6 +3621,9 @@ def _generate_assistant_reply(
 
     use_gh_orch = bool(route_plan and route_plan.use_github_orchestrator)
     client: Any = None
+
+    if route_plan and route_plan.clarification_message:
+        return route_plan.clarification_message
 
     try:
         client = get_llm_client(

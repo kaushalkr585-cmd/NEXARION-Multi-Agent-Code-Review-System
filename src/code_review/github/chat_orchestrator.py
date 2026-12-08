@@ -115,21 +115,41 @@ def is_full_repo_inspection_intent(prompt: str) -> bool:
     if not prompt:
         return False
     clean = prompt.strip()
+    lower = clean.lower()
+    if any(
+        phrase in lower
+        for phrase in (
+            "your multi-agent",
+            "your architecture",
+            "your ui",
+            "your performance",
+            "deployed you",
+            "deployed u",
+            "test you",
+            "test u",
+        )
+    ):
+        return False
     has_verb = bool(INSPECTION_PATTERNS.search(clean))
     has_noun = bool(REPO_NOUNS.search(clean))
     if has_verb and has_noun:
+        # Pure conceptual questions like "Explain microservice architecture" or "Explain how backend architecture works"
+        if lower.startswith(("explain how ", "what is ", "how does ")) and not any(
+            tok in lower for tok in ("my ", "our ", "this ", "repo", "repository", "codebase", "/")
+        ):
+            return False
         return True
-    lower = clean.lower()
     return any(
         phrase in lower
         for phrase in (
             "inspect my",
-            "review my",
+            "review my repo",
+            "review my repository",
             "analyze my",
             "audit my",
             "explain the architecture of my repository",
-            "explain my project",
-            "project architecture",
+            "explain my codebase",
+            "project architecture of my",
         )
     )
 
@@ -724,6 +744,7 @@ class GitHubChatOrchestrator:
                 explicit_repo=explicit_repo,
                 has_locked_repo=bool(locked_ctx),
                 known_repo_names=known_repos,
+                history=history,
             )
             guard = GitHubToolGuard.authorize(
                 db=self.db,
