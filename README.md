@@ -15,6 +15,40 @@ I built Nexarion to combine the best parts of both worlds. Deterministic agents 
 
 ---
 
+## Screenshots
+
+### AI Assistant Workspace
+Interactive chat workspace with Nexarion branding, conversation history, quick-action cards, and multiline code composer.
+
+![Nexarion AI Assistant Workspace](docs/screenshots/01-ai-assistant-welcome.png)
+
+### Repository Inspection & Multi-Agent Report in Chat
+Full-stack repository inspection streamed directly inside the conversation with stage progress, agent telemetry, and structured markdown analysis.
+
+![Nexarion Repository Inspection in Chat](docs/screenshots/06-repository-inspection-chat.jpg)
+
+### System Overview Dashboard
+Real-time metrics across total reviews, active agents, security audits, recent multi-agent reviews, and synchronized GitHub pull requests.
+
+![Nexarion System Overview Dashboard](docs/screenshots/02-system-overview.png)
+
+### Repo Audit & Verified Findings
+Filterable security and code-quality findings with severity badges, file references, and remediation guidance.
+
+![Nexarion Repo Audit Verified Findings](docs/screenshots/03-repo-audit-findings.png)
+
+### New Multi-Agent Review
+Run parallel AST, Ruff, Bandit, Semantic, and Deep Reasoning analysis on unified git diffs or target repositories.
+
+![Nexarion New Multi-Agent Review](docs/screenshots/04-new-multi-agent-review.png)
+
+### Specialized AI Review Agents
+Toggle and inspect specialized review agents across Security, Code Quality, Performance, Documentation, Test, and Semantic & Cross-File domains.
+
+![Nexarion Specialized AI Review Agents](docs/screenshots/05-specialized-agents.png)
+
+---
+
 ## How It Works
 
 Nexarion takes a unified git diff from your terminal, an ad-hoc paste, or a GitHub pull request webhook and processes it through an orchestrator pipeline:
