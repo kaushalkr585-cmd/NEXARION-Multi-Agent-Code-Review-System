@@ -62,10 +62,12 @@ def create_app() -> FastAPI:
     settings = get_settings()
 
     app = FastAPI(
-        title="NEXARION — Multi-Agent AI Code Review Platform",
+        title="Nexarion — Multi-Agent AI Code Review Platform",
         version="1.0.0",
         description=(
-            "Premium multi-agent AI code review platform with Ollama and Nemotron inference."
+            "A multi-agent AI system that orchestrates specialized agents to analyze code changes, "
+            "detect vulnerabilities, evaluate code quality, identify performance issues, and improve "
+            "software reliability."
         ),
         lifespan=lifespan,
     )

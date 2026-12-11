@@ -218,3 +218,38 @@ test("Review History Header responsiveness and constraints", () => {
     "Clear Audit button must be present with disabled state when empty"
   );
 });
+
+test("index.html SEO, Open Graph, Twitter, and structured metadata avoid cinematic positioning", () => {
+  const indexPath = path.resolve(__dirname, "../../../index.html");
+  const indexHtml = fs.readFileSync(indexPath, "utf-8");
+
+  const expectedDescription =
+    "An autonomous multi-agent code review system that analyzes pull requests through specialized AI agents to identify security vulnerabilities, code quality issues, performance bottlenecks, and documentation gaps.";
+
+  assert.ok(!/cinematic/i.test(indexHtml), "index.html must not contain 'cinematic'");
+  assert.ok(
+    indexHtml.includes("<title>Nexarion — Multi-Agent AI Code Review Platform</title>"),
+    "index.html must use consistent Nexarion product title"
+  );
+  assert.ok(
+    indexHtml.includes(`<meta name="description" content="${expectedDescription}" />`),
+    "index.html must contain the updated meta description"
+  );
+  assert.ok(
+    indexHtml.includes('property="og:title"') &&
+      indexHtml.includes(`property="og:description" content="${expectedDescription}"`) &&
+      indexHtml.includes('property="og:site_name" content="Nexarion"'),
+    "index.html must include consistent Open Graph metadata"
+  );
+  assert.ok(
+    indexHtml.includes('name="twitter:card"') &&
+      indexHtml.includes(`name="twitter:description" content="${expectedDescription}"`),
+    "index.html must include consistent Twitter metadata"
+  );
+  assert.ok(
+    indexHtml.includes('type="application/ld+json"') &&
+      indexHtml.includes('"name": "Nexarion"') &&
+      indexHtml.includes('"applicationSubCategory": "Multi-Agent AI Code Review Platform"'),
+    "index.html must include SoftwareApplication structured metadata"
+  );
+});
