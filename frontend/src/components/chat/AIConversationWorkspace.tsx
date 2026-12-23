@@ -49,6 +49,8 @@ import {
   getCurrentViewportBounds,
   resizeTextareaElement,
 } from "./composerUtils";
+import { NexarionMascot } from "../mascot/NexarionMascot";
+import { sharedNexarionEmotionStore } from "../mascot/nexarionEmotionEngine";
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -181,6 +183,11 @@ export const AIConversationWorkspace: React.FC<AIConversationWorkspaceProps> = R
   const [isSavingEdit, setIsSavingEdit] = useState(false);
   const [editError, setEditError] = useState<string | null>(null);
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
+  const wasRetryingRef = useRef(false);
+  const prevGithubConnectedRef = useRef(Boolean(githubStatus?.connected));
+  const prevRepoFullNameRef = useRef(activeRepoContext?.repository_full_name || "");
+  const lastScrollTopRef = useRef<number>(0);
+  const lastScrollGlanceAtRef = useRef<number>(0);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const editTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const draftsByConvRef = useRef<Map<string, string>>(new Map());
@@ -248,8 +255,13 @@ export const AIConversationWorkspace: React.FC<AIConversationWorkspaceProps> = R
   const handleFileSelect = async (files: FileList | null) => {
     if (!files || files.length === 0) return;
     const fileList = Array.from(files);
+    sharedNexarionEmotionStore.dispatch({
+      type: "DOCUMENT_UPLOADED",
+      filename: fileList[0]?.name,
+    });
 
-    for (const file of fileList) {
+    for (let fileIdx = 0; fileIdx < fileList.length; fileIdx++) {
+      const file = fileList[fileIdx];
       const dotIdx = file.name.lastIndexOf(".");
       const ext = dotIdx !== -1 ? file.name.slice(dotIdx).toLowerCase() : "";
       const isPdf = ext === ".pdf";
@@ -261,6 +273,10 @@ export const AIConversationWorkspace: React.FC<AIConversationWorkspaceProps> = R
       const tempId = `temp-att-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 
       if (!isAllowed) {
+        sharedNexarionEmotionStore.dispatch({
+          type: "DOCUMENT_INGESTION_FAILED",
+          errorMessage: "Unsupported file format",
+        });
         setAttachments((prev) => [
           ...prev,
           {
@@ -276,6 +292,10 @@ export const AIConversationWorkspace: React.FC<AIConversationWorkspaceProps> = R
       }
 
       if (file.size > 10 * 1024 * 1024) {
+        sharedNexarionEmotionStore.dispatch({
+          type: "DOCUMENT_INGESTION_FAILED",
+          errorMessage: "File exceeds 10MB limit.",
+        });
         setAttachments((prev) => [
           ...prev,
           {
@@ -299,6 +319,10 @@ export const AIConversationWorkspace: React.FC<AIConversationWorkspaceProps> = R
         file,
       };
       setAttachments((prev) => [...prev, pending]);
+      sharedNexarionEmotionStore.dispatch({
+        type: fileIdx === 0 ? "DOCUMENT_INGESTION_START" : "DOCUMENT_INGESTION_PROGRESS",
+        filename: file.name,
+      });
 
       try {
         const uploaded = await attachmentApi.upload(file, conversation?.id);
@@ -313,8 +337,23 @@ export const AIConversationWorkspace: React.FC<AIConversationWorkspaceProps> = R
               : a
           )
         );
+        if (fileIdx === fileList.length - 1) {
+          sharedNexarionEmotionStore.dispatch({
+            type: "DOCUMENT_INGESTION_SUCCEEDED",
+            filename: file.name,
+          });
+        } else {
+          sharedNexarionEmotionStore.dispatch({
+            type: "DOCUMENT_INGESTION_PROGRESS",
+            filename: file.name,
+          });
+        }
       } catch (err) {
         const msg = err instanceof Error ? err.message : "Failed to upload file.";
+        sharedNexarionEmotionStore.dispatch({
+          type: "DOCUMENT_INGESTION_FAILED",
+          errorMessage: msg,
+        });
         setAttachments((prev) =>
           prev.map((a) =>
             a.id === tempId
@@ -347,6 +386,10 @@ export const AIConversationWorkspace: React.FC<AIConversationWorkspaceProps> = R
     setAttachments((prev) =>
       prev.map((a) => (a.id === att.id ? { ...a, status: "uploading", error: undefined } : a))
     );
+    sharedNexarionEmotionStore.dispatch({
+      type: "DOCUMENT_INGESTION_START",
+      filename: att.filename,
+    });
     try {
       const uploaded = await attachmentApi.upload(att.file, conversation?.id);
       setAttachments((prev) =>
@@ -360,8 +403,16 @@ export const AIConversationWorkspace: React.FC<AIConversationWorkspaceProps> = R
             : a
         )
       );
+      sharedNexarionEmotionStore.dispatch({
+        type: "DOCUMENT_INGESTION_SUCCEEDED",
+        filename: att.filename,
+      });
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Failed to upload file.";
+      sharedNexarionEmotionStore.dispatch({
+        type: "DOCUMENT_INGESTION_FAILED",
+        errorMessage: msg,
+      });
       setAttachments((prev) =>
         prev.map((a) =>
           a.id === att.id
@@ -414,6 +465,7 @@ export const AIConversationWorkspace: React.FC<AIConversationWorkspaceProps> = R
   const handleNewConversationClick = () => {
     setGreeting(getPersonalizedGreeting(user));
     setGreetingAnimKey((k) => k + 1);
+    sharedNexarionEmotionStore.dispatch({ type: "NEW_CONVERSATION_OPENED" });
     onNewConversation();
   };
 
@@ -456,6 +508,79 @@ export const AIConversationWorkspace: React.FC<AIConversationWorkspaceProps> = R
       : conversation?.messages || [];
   const prevMessageCountRef = useRef(messages.length);
   const prevScrolledConvIdRef = useRef<string | undefined>(conversation?.id);
+  const prevMascotSendingRef = useRef(isSending);
+  const prevMascotConvIdRef = useRef(conversation?.id);
+
+  useEffect(() => {
+    const isConnected = Boolean(githubStatus?.connected);
+    const repoName = activeRepoContext?.repository_full_name || "";
+    const newlyConnected = !prevGithubConnectedRef.current && isConnected;
+    const repoChanged = Boolean(repoName) && repoName !== prevRepoFullNameRef.current;
+    prevGithubConnectedRef.current = isConnected;
+    prevRepoFullNameRef.current = repoName;
+    if (newlyConnected || repoChanged) {
+      sharedNexarionEmotionStore.dispatch({ type: "REPO_CONNECTED", repoName: repoName || undefined });
+    }
+  }, [githubStatus?.connected, activeRepoContext?.repository_full_name]);
+
+  useEffect(() => {
+    if (conversation?.id !== prevMascotConvIdRef.current) {
+      prevMascotConvIdRef.current = conversation?.id;
+      const latest = messages.length > 0 ? messages[messages.length - 1] : null;
+      sharedNexarionEmotionStore.dispatch({
+        type: "CONVERSATION_CHANGED",
+        hasActiveConversation: Boolean(conversation?.id),
+        latestMessage: latest,
+      });
+    }
+  }, [conversation?.id, messages]);
+
+  useEffect(() => {
+    const wasSending = prevMascotSendingRef.current;
+    prevMascotSendingRef.current = isSending;
+
+    if (isSending) {
+      if (!wasSending && !wasJustSubmittedRef.current && messages.some((m) => m.status === "error")) {
+        wasRetryingRef.current = true;
+      }
+      if (generationState === "reviewing") {
+        sharedNexarionEmotionStore.dispatch({
+          type: "TOOL_EXECUTION_START",
+          toolName: liveStatusDetail || (diffContext ? "diff" : "security"),
+        });
+      } else {
+        sharedNexarionEmotionStore.dispatch({
+          type: "GENERATION_PROGRESS",
+          state: generationState === "idle" ? "thinking" : generationState,
+        });
+      }
+      return;
+    }
+
+    if (wasSending && !isSending) {
+      const latestMsg = messages.length > 0 ? messages[messages.length - 1] : null;
+      const wasRetry = wasRetryingRef.current;
+      wasRetryingRef.current = false;
+      if (generationState === "error" || latestMsg?.status === "error") {
+        sharedNexarionEmotionStore.dispatch({
+          type: "GENERATION_ERROR",
+          errorMessage: latestMsg?.error,
+        });
+      } else if (generationState === "cancelled") {
+        sharedNexarionEmotionStore.dispatch({ type: "GENERATION_CANCELLED" });
+      } else if (latestMsg && latestMsg.role === "assistant" && latestMsg.content?.trim()) {
+        if (wasRetry) {
+          sharedNexarionEmotionStore.dispatch({ type: "RETRY_SUCCEEDED" });
+        } else {
+          sharedNexarionEmotionStore.dispatch({
+            type: "GENERATION_COMPLETED",
+            message: latestMsg,
+            generationType,
+          });
+        }
+      }
+    }
+  }, [diffContext, generationState, generationType, isSending, liveStatusDetail, messages]);
 
   const guardOverflowAncestors = useCallback(() => {
     const container = scrollContainerRef.current;
@@ -580,6 +705,19 @@ export const AIConversationWorkspace: React.FC<AIConversationWorkspaceProps> = R
       setShowJumpToLatest(false);
       isUserNearBottomRef.current = true;
       return;
+    }
+    const delta = container.scrollTop - lastScrollTopRef.current;
+    lastScrollTopRef.current = container.scrollTop;
+    const now = Date.now();
+    if (Math.abs(delta) > 24 && now - lastScrollGlanceAtRef.current >= 160) {
+      lastScrollGlanceAtRef.current = now;
+      if (typeof window !== "undefined" && typeof window.dispatchEvent === "function") {
+        window.dispatchEvent(
+          new CustomEvent("nexarion:scroll-glance", {
+            detail: { normY: delta > 0 ? 0.28 : -0.28 },
+          })
+        );
+      }
     }
     const distanceFromBottom =
       container.scrollHeight - container.scrollTop - container.clientHeight;
@@ -807,7 +945,13 @@ export const AIConversationWorkspace: React.FC<AIConversationWorkspaceProps> = R
 
   const handleSubmit = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
-    if (!input.trim() || isSending) return;
+    if (!input.trim()) {
+      if (!isSending) {
+        sharedNexarionEmotionStore.dispatch({ type: "AMBIGUOUS_INPUT" });
+      }
+      return;
+    }
+    if (isSending) return;
 
     const hasUploading = attachments.some((a) => a.status === "uploading");
     if (hasUploading) return;
@@ -839,6 +983,7 @@ export const AIConversationWorkspace: React.FC<AIConversationWorkspaceProps> = R
     if (setWaveState) {
       setWaveState("receiving");
     }
+    sharedNexarionEmotionStore.dispatch({ type: "USER_SENT", text });
 
     try {
       await onSendMessage(
@@ -868,6 +1013,7 @@ export const AIConversationWorkspace: React.FC<AIConversationWorkspaceProps> = R
           ? `Explain what this ${info.language}${filePart} code does step by step:\n\n\`\`\`${langTag}\n${clippedCode}\n\`\`\``
           : `Analyze and debug this ${info.language}${filePart} code. Point out bugs, edge cases, or security risks and provide a corrected version:\n\n\`\`\`${langTag}\n${clippedCode}\n\`\`\``;
       wasJustSubmittedRef.current = true;
+      sharedNexarionEmotionStore.dispatch({ type: "USER_SENT", text: prompt });
       void onSendMessage(prompt, undefined, selectedModel.provider, selectedModel.model);
     },
     [isSending, onSendMessage, selectedModel.provider, selectedModel.model]
@@ -885,6 +1031,7 @@ export const AIConversationWorkspace: React.FC<AIConversationWorkspaceProps> = R
     async (messageId: string) => {
       if (isSending) return;
       wasJustSubmittedRef.current = true;
+      sharedNexarionEmotionStore.dispatch({ type: "RESPONSE_REGENERATED" });
       try {
         if (onRegenerateMessage) {
           await onRegenerateMessage(
@@ -903,6 +1050,7 @@ export const AIConversationWorkspace: React.FC<AIConversationWorkspaceProps> = R
 
   const handleFeedback = useCallback(
     async (messageId: string, feedback: "helpful" | "unhelpful" | null) => {
+      sharedNexarionEmotionStore.dispatch({ type: "FEEDBACK_GIVEN", feedback });
       try {
         if (onFeedbackMessage) {
           await onFeedbackMessage(messageId, feedback);
@@ -936,6 +1084,7 @@ export const AIConversationWorkspace: React.FC<AIConversationWorkspaceProps> = R
       message_id: data.messageId,
       reported_response: data.reportedResponse,
     });
+    sharedNexarionEmotionStore.dispatch({ type: "FEEDBACK_GIVEN", feedback: "unhelpful" });
     if (onFeedbackMessage) {
       await onFeedbackMessage(data.messageId, "unhelpful");
     }
@@ -1048,7 +1197,10 @@ export const AIConversationWorkspace: React.FC<AIConversationWorkspaceProps> = R
               data-testid="welcome-brand-logo"
               className="flex items-center justify-center shrink-0 mb-3 sm:mb-4"
             >
-              <LogoIcon className="w-11 h-11 sm:w-14 sm:h-14 object-contain" />
+              <NexarionMascot
+                useLiveStore={true}
+                className="w-11 h-11 sm:w-14 sm:h-14 text-white"
+              />
             </div>
 
             <h2
@@ -1459,8 +1611,14 @@ export const AIConversationWorkspace: React.FC<AIConversationWorkspaceProps> = R
         )}
       </div>
 
-      <div className={`chat-composer-wrapper flex-shrink-0 shrink-0 w-full min-w-0 box-border ${CHAT_HORIZONTAL_PADDING_CLASS} py-2 sm:py-3 pb-[max(0.5rem,env(safe-area-inset-bottom))] border-t border-white/10 bg-black/85 backdrop-blur-lg z-20`}>
-        <div className={`${CHAT_COLUMN_CONTAINER_CLASS}${messages.length > 0 ? " md:pl-[42px] lg:pl-[46px]" : ""}`}>
+      <div className={`chat-composer-wrapper flex-shrink-0 shrink-0 w-full min-w-0 box-border ${CHAT_HORIZONTAL_PADDING_CLASS} py-1.5 sm:py-2.5 pb-[max(0.5rem,env(safe-area-inset-bottom))] border-t border-white/10 bg-black/85 backdrop-blur-lg z-20`}>
+        <div
+          className={`mx-auto w-full min-w-0 max-w-full ${
+            messages.length === 0 && !isSending
+              ? "md:max-w-[672px]"
+              : "md:max-w-[780px] lg:max-w-[820px] md:pl-[42px] lg:pl-[46px]"
+          }`}
+        >
         {showDiffInput && (
           <div className="mb-2 p-2.5 sm:p-3 rounded-xl bg-neutral-900/80 border border-white/15 animate-fade-in">
             <div className="flex items-center justify-between mb-1.5">
@@ -1534,7 +1692,7 @@ export const AIConversationWorkspace: React.FC<AIConversationWorkspaceProps> = R
               handleFileSelect(e.dataTransfer.files);
             }
           }}
-          className={`nx-prompt-glow-box relative flex flex-col border rounded-2xl px-2 py-1.5 sm:px-3 sm:py-2 shadow-2xl transition-colors ${
+          className={`nx-prompt-glow-box relative flex flex-col border rounded-2xl px-2 py-1 sm:px-2.5 sm:py-1.5 shadow-2xl transition-colors ${
             isDraggingOver
               ? "nx-prompt-glow-box--dragging border-white/60 bg-white/[0.08] ring-2 ring-white/20"
               : "border-white/[0.13]"
@@ -1663,7 +1821,7 @@ export const AIConversationWorkspace: React.FC<AIConversationWorkspaceProps> = R
             </div>
           )}
 
-          <div className="flex flex-col w-full min-w-0 gap-1.5">
+          <div className="flex flex-col w-full min-w-0 gap-0.5">
             <div className="w-full min-w-0">
               <textarea
                 ref={textareaRef}
@@ -1672,6 +1830,14 @@ export const AIConversationWorkspace: React.FC<AIConversationWorkspaceProps> = R
                   const nextVal = e.target.value;
                   setInput(nextVal);
                   adjustTextareaHeight(nextVal);
+                  if (nextVal.trim().length > 0) {
+                    sharedNexarionEmotionStore.dispatch({ type: "USER_TYPING", text: nextVal });
+                  } else {
+                    sharedNexarionEmotionStore.dispatch({ type: "USER_STOPPED_TYPING" });
+                  }
+                }}
+                onFocus={() => {
+                  sharedNexarionEmotionStore.dispatch({ type: "USER_INTERACTION" });
                 }}
                 onPaste={(e) => {
                   const target = e.currentTarget;
@@ -1700,7 +1866,7 @@ export const AIConversationWorkspace: React.FC<AIConversationWorkspaceProps> = R
               />
             </div>
 
-            <div className="flex items-center justify-between gap-2 w-full min-w-0 pt-0.5">
+            <div className="flex items-center justify-between gap-2 w-full min-w-0">
               <div className="flex items-center gap-2 min-w-0">
                 <div className="relative flex items-center flex-shrink-0">
                   <button
@@ -1884,20 +2050,24 @@ const AssistantMessageItem = React.memo(
         >
           <div
             data-ask-nexarion-ignore="true"
-            className={`hidden md:flex md:w-8 md:h-8 rounded-xl bg-white/[0.08] border items-center justify-center flex-shrink-0 mt-0.5 select-none transition-[border-color,background-color,box-shadow] duration-300 ${
-              isStreaming
-                ? "border-white/30 bg-white/[0.12] shadow-[0_0_14px_rgba(255,255,255,0.18)]"
-                : "border-white/15"
-            }`}
+            className="hidden md:flex md:w-8 md:h-8 items-center justify-center flex-shrink-0 mt-0.5 select-none"
           >
-            <LogoIcon size={18} />
+            {isLatest ? (
+              <NexarionMascot useLiveStore={true} size={26} className="text-white" />
+            ) : (
+              <LogoIcon size={24} />
+            )}
           </div>
 
           <div
             data-ask-nexarion-ignore="true"
             className="flex md:hidden items-center gap-2 px-0.5 min-h-[24px] select-none"
           >
-            <LogoIcon className="w-5 h-5 sm:w-[22px] sm:h-[22px]" />
+            {isLatest ? (
+              <NexarionMascot useLiveStore={true} className="w-5 h-5 sm:w-[22px] sm:h-[22px] text-white" />
+            ) : (
+              <LogoIcon className="w-5 h-5 sm:w-[22px] sm:h-[22px]" />
+            )}
             <span className="text-xs sm:text-[13px] font-medium text-neutral-300 leading-none tracking-wide">
               Nexarion
             </span>
@@ -2068,6 +2238,7 @@ const AssistantMessageItem = React.memo(
                   isGenerating={isGenerating}
                   onRegenerate={() => onRegenerate(message.id)}
                   onFeedback={(fb) => onFeedback(message.id, fb)}
+                  onCopy={() => sharedNexarionEmotionStore.dispatch({ type: "RESPONSE_COPIED" })}
                   onOpenFeedbackModal={
                     onOpenFeedback ? () => onOpenFeedback(message.id, message.content) : undefined
                   }

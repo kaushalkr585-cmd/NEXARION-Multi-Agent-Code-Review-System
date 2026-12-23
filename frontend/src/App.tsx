@@ -53,6 +53,7 @@ import { ChatSearchModal } from "./components/chat/ChatSearchModal";
 import { BackIcon, CloseIcon, CodeIcon, MenuIcon, PlusIcon, SearchIcon, SettingsIcon } from "./components/icons/Icons";
 import { useDocumentTitle } from "./hooks/useDocumentTitle";
 import { getViewFromPath, getPathFromView } from "./utils/router";
+import { sharedNexarionEmotionStore } from "./components/mascot/nexarionEmotionEngine";
 
 const createClientRequestId = (): string => {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
@@ -316,6 +317,13 @@ export const App: React.FC = () => {
               if (typeof seq === "number" && seq > cursor) cursor = seq;
               lastKnownStatus = job.status;
               applyInspectionJobToState(job, { connectionLost: false, targetConvId: convId });
+              if (job.status === "PENDING" || job.status === "RUNNING") {
+                sharedNexarionEmotionStore.dispatch({ type: "EVALUATION_STARTED" });
+              } else if (job.status === "COMPLETED") {
+                sharedNexarionEmotionStore.dispatch({ type: "EVALUATION_SUCCEEDED" });
+              } else if (job.status === "FAILED") {
+                sharedNexarionEmotionStore.dispatch({ type: "EVALUATION_FAILED" });
+              }
               if (
                 job.status === "COMPLETED" ||
                 job.status === "PARTIAL" ||
@@ -2561,6 +2569,14 @@ export const App: React.FC = () => {
     setSelectedReview(review);
     setIsDetailOpen(true);
     setIsReviewDetailLoading(false);
+    const findings = review.findings || [];
+    if (findings.some((f) => f.severity === "CRITICAL")) {
+      sharedNexarionEmotionStore.dispatch({ type: "CRITICAL_FINDINGS_DETECTED" });
+    } else if (findings.length === 0) {
+      sharedNexarionEmotionStore.dispatch({ type: "AUDIT_PASSED_CLEAN" });
+    } else {
+      sharedNexarionEmotionStore.dispatch({ type: "CODE_REVIEW_COMPLETED" });
+    }
     fetchOverviewMetrics().catch(() => {});
   };
 

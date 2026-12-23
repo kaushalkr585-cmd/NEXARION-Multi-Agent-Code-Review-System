@@ -27,15 +27,17 @@ test("Issue: LogoIcon in Icons.tsx references new logo asset", () => {
   assert.ok(iconsContent.includes('alt="Nexarion"'), "LogoIcon must maintain accessible alt text");
 });
 
-test("Issue: Assistant avatars and generating response state display new logo", () => {
+test("Issue: Assistant avatars and generating response state display Nexarion branding and live mascot", () => {
   const workspacePath = path.resolve(__dirname, "AIConversationWorkspace.tsx");
   const workspaceContent = fs.readFileSync(workspacePath, "utf-8");
 
-  assert.ok(workspaceContent.includes("<LogoIcon"), "AIConversationWorkspace must render LogoIcon in assistant avatar");
+  assert.ok(workspaceContent.includes("<LogoIcon"), "AIConversationWorkspace must render LogoIcon on historical assistant messages");
+  assert.ok(workspaceContent.includes("<NexarionMascot"), "AIConversationWorkspace must render NexarionMascot for latest assistant avatar");
   assert.ok(
     workspaceContent.includes('className="flex md:hidden items-center gap-2 px-0.5 min-h-[24px] select-none"') &&
-      workspaceContent.includes('<LogoIcon className="w-5 h-5 sm:w-[22px] sm:h-[22px]" />'),
-    "AIConversationWorkspace mobile response header must render LogoIcon cleanly without a square container box"
+      workspaceContent.includes('<LogoIcon className="w-5 h-5 sm:w-[22px] sm:h-[22px]" />') &&
+      workspaceContent.includes('<NexarionMascot useLiveStore={true} className="w-5 h-5 sm:w-[22px] sm:h-[22px] text-white" />'),
+    "AIConversationWorkspace mobile response header must render clean logo/mascot without a square container box"
   );
   assert.ok(
     !workspaceContent.includes("flex w-7 h-7 sm:w-8 sm:h-8 rounded-lg sm:rounded-xl bg-white/[0.08] border"),
@@ -46,15 +48,15 @@ test("Issue: Assistant avatars and generating response state display new logo", 
   const indicatorPath = path.resolve(__dirname, "AdaptiveStatusIndicator.tsx");
   const indicatorContent = fs.readFileSync(indicatorPath, "utf-8");
 
-  assert.ok(indicatorContent.includes("<LogoIcon"), "AdaptiveStatusIndicator must render LogoIcon in status avatar");
+  assert.ok(indicatorContent.includes("<NexarionMascot"), "AdaptiveStatusIndicator must render dynamic NexarionMascot in status avatar");
   assert.ok(
-    indicatorContent.includes('className="w-5 h-5 md:hidden flex-shrink-0"'),
-    "AdaptiveStatusIndicator must render LogoIcon directly on mobile without a square box"
+    indicatorContent.includes('className="w-5 h-5 md:hidden flex-shrink-0 text-white"'),
+    "AdaptiveStatusIndicator must render transparent mascot directly on mobile without a square box"
   );
-  assert.ok(!indicatorContent.includes('>NX<'), "AdaptiveStatusIndicator must replace text 'NX' with LogoIcon");
+  assert.ok(!indicatorContent.includes('>NX<'), "AdaptiveStatusIndicator must replace text 'NX' with NexarionMascot");
 });
 
-test("Welcome screen renders Nexarion LogoIcon instead of generic ChatIcon without decorative box", () => {
+test("Welcome screen renders dynamic NexarionMascot instead of generic ChatIcon without decorative box", () => {
   const workspacePath = path.resolve(__dirname, "AIConversationWorkspace.tsx");
   const workspaceContent = fs.readFileSync(workspacePath, "utf-8");
 
@@ -64,7 +66,8 @@ test("Welcome screen renders Nexarion LogoIcon instead of generic ChatIcon witho
   );
   assert.ok(
     workspaceContent.includes('data-testid="welcome-brand-logo"') &&
-      workspaceContent.includes('<LogoIcon className="w-11 h-11 sm:w-14 sm:h-14 object-contain" />'),
-    "Welcome screen must render centered responsive LogoIcon with object-contain and balanced spacing"
+      workspaceContent.includes("<NexarionMascot") &&
+      workspaceContent.includes('className="w-11 h-11 sm:w-14 sm:h-14 text-white"'),
+    "Welcome screen must render centered responsive NexarionMascot without decorative box"
   );
 });

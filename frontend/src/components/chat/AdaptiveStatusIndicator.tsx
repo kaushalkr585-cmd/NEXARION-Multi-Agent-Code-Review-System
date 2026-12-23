@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import type { GenerationState, GenerationType } from "../../types";
-import { LogoIcon } from "../icons/Icons";
+import { NexarionMascot } from "../mascot/NexarionMascot";
+import type { MascotEmotion } from "../mascot/nexarionEmotionEngine";
 
 interface AdaptiveStatusIndicatorProps {
   state: GenerationState;
@@ -8,6 +9,7 @@ interface AdaptiveStatusIndicatorProps {
   className?: string;
   showAvatar?: boolean;
   overrideMessage?: string | null;
+  emotion?: MascotEmotion;
 }
 
 const STATUS_MESSAGES: Record<
@@ -118,6 +120,7 @@ export const AdaptiveStatusIndicator: React.FC<AdaptiveStatusIndicatorProps> = (
   className = "",
   showAvatar = true,
   overrideMessage = null,
+  emotion,
 }) => {
   const modeKey: "chat" | "diff" | "review" = type === "review" ? "review" : type === "diff" ? "diff" : "chat";
   const messages = STATUS_MESSAGES[state]?.[modeKey] || STATUS_MESSAGES.thinking.chat;
@@ -169,15 +172,19 @@ export const AdaptiveStatusIndicator: React.FC<AdaptiveStatusIndicatorProps> = (
     <div className={`flex items-center gap-3.5 ${className}`}>
       {showAvatar && (
         <>
-          <LogoIcon className="w-5 h-5 md:hidden flex-shrink-0" />
-          <div
-            className={`hidden md:flex w-8 h-8 rounded-xl bg-white/[0.08] border items-center justify-center flex-shrink-0 overflow-hidden select-none transition-[border-color,background-color,box-shadow] duration-300 ${
-              isAnimated
-                ? "border-white/30 bg-white/[0.12] shadow-[0_0_14px_rgba(255,255,255,0.18)]"
-                : "border-white/15"
-            }`}
-          >
-            <LogoIcon size={18} />
+          <NexarionMascot
+            emotion={emotion}
+            useLiveStore={!emotion}
+            size={22}
+            className="w-5 h-5 md:hidden flex-shrink-0 text-white"
+          />
+          <div className="hidden md:flex w-8 h-8 items-center justify-center flex-shrink-0 select-none">
+            <NexarionMascot
+              emotion={emotion}
+              useLiveStore={!emotion}
+              size={26}
+              className="text-white"
+            />
           </div>
         </>
       )}

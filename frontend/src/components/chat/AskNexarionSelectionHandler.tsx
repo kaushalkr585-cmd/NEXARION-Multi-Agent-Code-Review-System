@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowUpIcon, CloseIcon } from "../icons/Icons";
+import { sharedNexarionEmotionStore } from "../mascot/nexarionEmotionEngine";
 
 export interface SelectionCoordinates {
   top: number;
@@ -233,7 +234,12 @@ export const AskNexarionSelectionHandler: React.FC<AskNexarionSelectionHandlerPr
     setSelectedText(valid.text);
     setSelectedMessageId(valid.messageId);
     setCoords(nextCoords);
-    setPhase("button");
+    setPhase((prev) => {
+      if (prev === "closed") {
+        sharedNexarionEmotionStore.dispatch({ type: "TEXT_SELECTED" });
+      }
+      return "button";
+    });
   }, [containerRef, disabled, resetOverlay]);
 
   useEffect(() => {

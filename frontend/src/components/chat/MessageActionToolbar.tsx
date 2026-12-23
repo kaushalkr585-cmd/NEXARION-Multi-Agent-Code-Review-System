@@ -17,6 +17,7 @@ interface MessageActionToolbarProps {
   isGenerating?: boolean;
   onRegenerate: () => void;
   onFeedback: (feedback: "helpful" | "unhelpful" | null) => void;
+  onCopy?: () => void;
   onOpenFeedbackModal?: () => void;
   contentRef?: React.RefObject<HTMLDivElement | null>;
 }
@@ -27,6 +28,7 @@ export const MessageActionToolbar: React.FC<MessageActionToolbarProps> = React.m
   isGenerating = false,
   onRegenerate,
   onFeedback,
+  onCopy,
   onOpenFeedbackModal,
   contentRef,
 }) => {
@@ -83,6 +85,7 @@ export const MessageActionToolbar: React.FC<MessageActionToolbarProps> = React.m
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
       setIsMenuOpen(false);
+      onCopy?.();
     }
   };
 
@@ -92,6 +95,7 @@ export const MessageActionToolbar: React.FC<MessageActionToolbarProps> = React.m
       setCopiedMarkdown(true);
       setTimeout(() => setCopiedMarkdown(false), 2000);
       setIsMenuOpen(false);
+      onCopy?.();
     }
   };
 

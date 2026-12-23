@@ -1,4 +1,5 @@
 import React, { createContext, useContext, useMemo, useState } from "react";
+import { sharedNexarionEmotionStore } from "../mascot/nexarionEmotionEngine";
 import ReactMarkdown, { type Components } from "react-markdown";
 import type { PluggableList } from "unified";
 import remarkGfm from "remark-gfm";
@@ -133,6 +134,7 @@ export const CodeBlock: React.FC<{ language: string; code: string }> = React.mem
           document.body.removeChild(textarea);
         }
         setCopied(true);
+        sharedNexarionEmotionStore.dispatch({ type: "CODE_COPIED" });
         setTimeout(() => setCopied(false), 2000);
       } catch (err) {
         console.error("Failed to copy code block:", err);
