@@ -218,6 +218,9 @@ test("Frontend components wire Auth visibility toggle, PasswordStrengthMeter, Se
   assert.ok(workspace.includes("visualViewport"));
   assert.ok(!workspace.includes('maxHeight: "200px"'));
 
+  const askHandler = fs.readFileSync(path.join(__dirname, "AskNexarionSelectionHandler.tsx"), "utf-8");
+  assert.ok(!askHandler.includes("SparkleIcon"), "Ask Nexarion UI must not render SparkleIcon");
+
   const appSource = fs.readFileSync(path.join(__dirname, "..", "..", "App.tsx"), "utf-8");
   assert.ok(!appSource.includes("Go to Overview dashboard"), "Mobile brand header must stay static non-clickable branding");
 });

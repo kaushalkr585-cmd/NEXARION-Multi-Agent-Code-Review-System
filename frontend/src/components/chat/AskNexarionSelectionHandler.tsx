@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { ArrowUpIcon, CloseIcon, SparkleIcon } from "../icons/Icons";
+import { ArrowUpIcon, CloseIcon } from "../icons/Icons";
 
 export interface SelectionCoordinates {
   top: number;
@@ -391,9 +391,8 @@ export const AskNexarionSelectionHandler: React.FC<AskNexarionSelectionHandlerPr
           onClick={handleOpenPrompt}
           onTouchEnd={handleOpenPrompt}
           data-testid="ask-nexarion-floating-btn"
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#121212]/95 hover:bg-[#1E1E1E] text-white border border-white/25 hover:border-white/45 shadow-2xl backdrop-blur-md text-xs font-medium tracking-tight transition-all cursor-pointer"
+          className="inline-flex items-center px-3 py-1.5 rounded-full bg-[#121212]/95 hover:bg-[#1E1E1E] text-white border border-white/25 hover:border-white/45 shadow-2xl backdrop-blur-md text-xs font-medium tracking-tight transition-all cursor-pointer"
         >
-          <SparkleIcon className="w-3.5 h-3.5 text-amber-300 shrink-0" />
           <span>Ask Nexarion</span>
         </button>
       </div>
@@ -410,8 +409,7 @@ export const AskNexarionSelectionHandler: React.FC<AskNexarionSelectionHandlerPr
       aria-label="Ask Nexarion about selected text"
     >
       <div className="flex items-center justify-between gap-2 pb-2 border-b border-white/10">
-        <div className="flex items-center gap-1.5 text-xs font-semibold text-white">
-          <SparkleIcon className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+        <div className="flex items-center text-xs font-semibold text-white">
           <span>Ask Nexarion</span>
         </div>
         <button
