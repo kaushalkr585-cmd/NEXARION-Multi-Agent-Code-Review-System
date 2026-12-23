@@ -431,6 +431,7 @@ export const AIConversationWorkspace: React.FC<AIConversationWorkspaceProps> = R
   const prevIsSendingRef = useRef(isSending);
   const isJumpingRef = useRef(false);
   const jumpTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const scrollPositionsRef = useRef<Map<string, { scrollTop: number; nearBottom: boolean }>>(new Map());
   const lastKnownMessagesRef = useRef<Message[]>([]);
   const prevConvIdRefForMessages = useRef(conversation?.id);
 
@@ -589,6 +590,12 @@ export const AIConversationWorkspace: React.FC<AIConversationWorkspaceProps> = R
       isJumpingRef.current = false;
       isUserNearBottomRef.current = true;
       setShowJumpToLatest(false);
+      if (conversation?.id) {
+        scrollPositionsRef.current.set(conversation.id, {
+          scrollTop: container.scrollTop,
+          nearBottom: true,
+        });
+      }
       return;
     }
 
@@ -599,7 +606,13 @@ export const AIConversationWorkspace: React.FC<AIConversationWorkspaceProps> = R
 
     isUserNearBottomRef.current = false;
     setShowJumpToLatest(distanceFromBottom > SCROLL_THRESHOLD && messages.length > 0);
-  }, [messages.length]);
+    if (conversation?.id) {
+      scrollPositionsRef.current.set(conversation.id, {
+        scrollTop: container.scrollTop,
+        nearBottom: false,
+      });
+    }
+  }, [conversation?.id, messages.length]);
 
   const handleJumpToLatest = useCallback((e?: React.MouseEvent | React.TouchEvent) => {
     if (e) {
@@ -651,9 +664,24 @@ export const AIConversationWorkspace: React.FC<AIConversationWorkspaceProps> = R
   useEffect(() => {
     if (conversation?.id !== prevScrolledConvIdRef.current) {
       prevScrolledConvIdRef.current = conversation?.id;
-      prevMessageCountRef.current = 0;
-      isUserNearBottomRef.current = true;
-      setShowJumpToLatest(false);
+      const savedScroll = conversation?.id
+        ? scrollPositionsRef.current.get(conversation.id)
+        : undefined;
+      if (savedScroll && !savedScroll.nearBottom && messages.length > 0) {
+        prevMessageCountRef.current = messages.length;
+        isUserNearBottomRef.current = false;
+        requestAnimationFrame(() => {
+          const c = scrollContainerRef.current;
+          if (!c) return;
+          c.scrollTop = savedScroll.scrollTop;
+          const dist = c.scrollHeight - c.scrollTop - c.clientHeight;
+          setShowJumpToLatest(dist > 120);
+        });
+      } else {
+        prevMessageCountRef.current = 0;
+        isUserNearBottomRef.current = true;
+        setShowJumpToLatest(false);
+      }
     }
     if (messages.length === 0) {
       setShowJumpToLatest(false);

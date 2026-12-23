@@ -222,6 +222,8 @@ export const App: React.FC = () => {
   const [liveStatusDetail, setLiveStatusDetail] = useState<string | null>(null);
   const lastGitHubPromptRef = useRef<string>("");
   const conversationModesRef = useRef<Map<string, ChatMode>>(new Map());
+  const conversationCacheRef = useRef<Map<string, Conversation>>(new Map());
+  const repoContextCacheRef = useRef<Map<string, ConversationRepoContext | null>>(new Map());
   const inspectionStreamControllersRef = useRef<Map<string, AbortController>>(new Map());
 
   const applyInspectionJobToState = useCallback(
@@ -684,6 +686,9 @@ export const App: React.FC = () => {
     setConversations([]);
     setActiveConversationId(undefined);
     setActiveConversation(null);
+    conversationModesRef.current.clear();
+    conversationCacheRef.current.clear();
+    repoContextCacheRef.current.clear();
     setReviews([]);
     setSelectedReview(null);
     setIsDetailOpen(false);
@@ -866,6 +871,37 @@ export const App: React.FC = () => {
     checkAuthAndInitialize();
   }, []);
 
+  const tryRestoreCachedConversation = useCallback((requestedId: string): boolean => {
+    const cachedConv = conversationCacheRef.current.get(requestedId);
+    if (!cachedConv) return false;
+    const hasPendingActivity =
+      Boolean(activeStreamControllersRef.current.has(requestedId)) ||
+      Boolean(
+        cachedConv.messages?.some(
+          (m) =>
+            m.status === "sending" ||
+            m.status === "streaming" ||
+            m.inspectionJob?.status === "PENDING" ||
+            m.inspectionJob?.status === "RUNNING"
+        )
+      );
+    const convMode: ChatMode =
+      cachedConv.mode === "github"
+        ? "github"
+        : conversationModesRef.current.get(requestedId) ?? "normal";
+    conversationModesRef.current.set(requestedId, convMode);
+    setGithubMode(convMode === "github");
+    setActiveRepoContext(repoContextCacheRef.current.get(requestedId) ?? null);
+    if (!activeStreamControllersRef.current.has(requestedId)) {
+      setLiveStatusDetail(null);
+    }
+    setActiveConversation((prev) =>
+      prev?.id === requestedId ? prev : { ...cachedConv, mode: convMode }
+    );
+    setIsLoadingActiveConversation(false);
+    return !hasPendingActivity;
+  }, []);
+
   useEffect(() => {
     if (!activeConversationId) {
       setActiveConversation(null);
@@ -884,16 +920,22 @@ export const App: React.FC = () => {
     }
 
     const requestedId = activeConversationId;
+    if (tryRestoreCachedConversation(requestedId)) {
+      return;
+    }
+
     let isCurrent = true;
-    setIsLoadingActiveConversation(true);
+    setIsLoadingActiveConversation(!conversationCacheRef.current.has(requestedId));
     githubApi
       .getConversationRepo(requestedId)
       .then((ctx) => {
+        repoContextCacheRef.current.set(requestedId, ctx);
         if (isCurrent && activeConvIdRef.current === requestedId) {
           setActiveRepoContext(ctx);
         }
       })
       .catch(() => {
+        repoContextCacheRef.current.set(requestedId, null);
         if (isCurrent && activeConvIdRef.current === requestedId) {
           setActiveRepoContext(null);
         }
@@ -917,24 +959,27 @@ export const App: React.FC = () => {
             (serverMsgs.length > 0 &&
               serverMsgs[serverMsgs.length - 1].role === "assistant" &&
               Boolean(serverMsgs[serverMsgs.length - 1].content?.trim()));
-          if (streamedContent && activeStreamControllersRef.current.has(requestedId) && !hasAlreadyPersistedReply) {
-            const assistantMessage: Message = {
-              id: streamedMsgId,
-              clientKey: streamedMsgId,
-              conversation_id: requestedId,
-              role: "assistant",
-              content: streamedContent,
-              status: "streaming",
-              created_at: new Date().toISOString(),
-            };
-            setActiveConversation({
-              ...conv,
-              mode: convMode,
-              messages: [...serverMsgs, assistantMessage],
-            });
-          } else {
-            setActiveConversation({ ...conv, mode: convMode });
-          }
+          const hydratedConv: Conversation =
+            streamedContent && activeStreamControllersRef.current.has(requestedId) && !hasAlreadyPersistedReply
+              ? {
+                  ...conv,
+                  mode: convMode,
+                  messages: [
+                    ...serverMsgs,
+                    {
+                      id: streamedMsgId,
+                      clientKey: streamedMsgId,
+                      conversation_id: requestedId,
+                      role: "assistant",
+                      content: streamedContent,
+                      status: "streaming",
+                      created_at: new Date().toISOString(),
+                    },
+                  ],
+                }
+              : { ...conv, mode: convMode };
+          conversationCacheRef.current.set(requestedId, hydratedConv);
+          setActiveConversation(hydratedConv);
 
           inspectionApi
             .listConversationJobs(requestedId)
@@ -965,6 +1010,12 @@ export const App: React.FC = () => {
       isCurrent = false;
     };
   }, [activeConversationId]);
+
+  useEffect(() => {
+    if (activeConversation?.id && !activeConversation.id.startsWith("temp-")) {
+      conversationCacheRef.current.set(activeConversation.id, activeConversation);
+    }
+  }, [activeConversation]);
 
   const handleStopGeneration = () => {
     const activeController = activeConversationId
@@ -2317,12 +2368,21 @@ export const App: React.FC = () => {
         setGenerationState("idle");
         setWaveState("idle");
       }
-      const cachedMode: ChatMode = conversationModesRef.current.get(id) ?? "normal";
+      const cachedConv = conversationCacheRef.current.get(id);
+      const cachedMode: ChatMode =
+        cachedConv?.mode === "github"
+          ? "github"
+          : conversationModesRef.current.get(id) ?? "normal";
       setGithubMode(cachedMode === "github");
-      setActiveRepoContext(null);
+      setActiveRepoContext(repoContextCacheRef.current.get(id) ?? null);
       setLiveStatusDetail(null);
-      setIsLoadingActiveConversation(true);
-      setActiveConversation(null);
+      if (cachedConv) {
+        setIsLoadingActiveConversation(false);
+        setActiveConversation(cachedConv);
+      } else {
+        setIsLoadingActiveConversation(true);
+        setActiveConversation(null);
+      }
       navigateTo("chat", id);
       const isGeneratingSelectedConversation = activeStreamControllersRef.current.has(id);
       setIsSendingMessage(isGeneratingSelectedConversation);
@@ -2335,6 +2395,9 @@ export const App: React.FC = () => {
   const handleDeleteConversation = async (id: string) => {
     try {
       await conversationApi.delete(id);
+      conversationCacheRef.current.delete(id);
+      repoContextCacheRef.current.delete(id);
+      conversationModesRef.current.delete(id);
       const remaining = conversations.filter((c) => c.id !== id);
       setConversations(remaining);
       if (activeConversationId === id) {
@@ -2354,6 +2417,10 @@ export const App: React.FC = () => {
       setConversations((prev) =>
         prev.map((c) => (c.id === id ? { ...c, title } : c))
       );
+      const cached = conversationCacheRef.current.get(id);
+      if (cached) {
+        conversationCacheRef.current.set(id, { ...cached, title });
+      }
       if (activeConversation?.id === id) {
         setActiveConversation((prev) => (prev ? { ...prev, title } : prev));
       }
@@ -2369,6 +2436,10 @@ export const App: React.FC = () => {
       setConversations((prev) =>
         prev.map((c) => (c.id === id ? { ...c, is_pinned: isPinned } : c))
       );
+      const cached = conversationCacheRef.current.get(id);
+      if (cached) {
+        conversationCacheRef.current.set(id, { ...cached, is_pinned: isPinned });
+      }
       if (activeConversation?.id === id) {
         setActiveConversation((prev) => (prev ? { ...prev, is_pinned: isPinned } : prev));
       }
@@ -2384,6 +2455,10 @@ export const App: React.FC = () => {
       setConversations((prev) =>
         prev.map((c) => (c.id === id ? { ...c, section_name: sectionName } : c))
       );
+      const cached = conversationCacheRef.current.get(id);
+      if (cached) {
+        conversationCacheRef.current.set(id, { ...cached, section_name: sectionName });
+      }
       if (activeConversation?.id === id) {
         setActiveConversation((prev) => (prev ? { ...prev, section_name: sectionName } : prev));
       }
@@ -2399,6 +2474,10 @@ export const App: React.FC = () => {
       setConversations((prev) =>
         prev.map((c) => (c.id === id ? { ...c, is_archived: true } : c))
       );
+      const cached = conversationCacheRef.current.get(id);
+      if (cached) {
+        conversationCacheRef.current.set(id, { ...cached, is_archived: true });
+      }
       if (activeConversationId === id) {
         const remainingActive = conversations.filter(
           (c) => c.id !== id && !c.is_archived
@@ -2446,7 +2525,10 @@ export const App: React.FC = () => {
   const handleClearReviews = async () => {
     try {
       await reviewApi.clearAll();
-      setReviews([]);
+      conversationModesRef.current.clear();
+    conversationCacheRef.current.clear();
+    repoContextCacheRef.current.clear();
+    setReviews([]);
       setSelectedReview(null);
       setIsDetailOpen(false);
       fetchOverviewMetrics().catch(() => {});
@@ -2937,6 +3019,10 @@ export const App: React.FC = () => {
                     setConversations((prev) =>
                       prev.map((c) => (c.id === activeConversationId ? { ...c, mode: nextMode } : c))
                     );
+                    const cached = conversationCacheRef.current.get(activeConversationId);
+                    if (cached) {
+                      conversationCacheRef.current.set(activeConversationId, { ...cached, mode: nextMode });
+                    }
                     conversationApi.update(activeConversationId, { mode: nextMode }).catch(() => {});
                   }
                   if (target) {
@@ -2980,6 +3066,7 @@ export const App: React.FC = () => {
                         default_branch: repo.default_branch,
                         selected_branch: repo.default_branch,
                       });
+                      repoContextCacheRef.current.set(activeConversationId, ctx);
                       setActiveRepoContext(ctx);
                     } catch (err) {
                       console.warn("Failed saving repo selection:", err);

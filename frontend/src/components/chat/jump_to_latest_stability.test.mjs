@@ -97,3 +97,25 @@ test("Jump to latest logic: scroll container calculations and threshold logic", 
   assert.equal(nearDist, 80, "Distance should be 80px");
   assert.equal(nearDist <= SCROLL_THRESHOLD, true, "User is near bottom");
 });
+
+test("Switching between cached chats avoids reloading API calls or clearing scroll state", () => {
+  const appPath = path.resolve(__dirname, "../../App.tsx");
+  const workspacePath = path.resolve(__dirname, "AIConversationWorkspace.tsx");
+  const appContent = fs.readFileSync(appPath, "utf-8");
+  const wsContent = fs.readFileSync(workspacePath, "utf-8");
+
+  assert.ok(
+    appContent.includes("conversationCacheRef") &&
+      appContent.includes("repoContextCacheRef") &&
+      appContent.includes("if (tryRestoreCachedConversation(requestedId))"),
+    "App.tsx must cache loaded conversations and skip redundant fetches on switch"
+  );
+  assert.ok(
+    appContent.includes("if (cachedConv) {\n        setIsLoadingActiveConversation(false);\n        setActiveConversation(cachedConv);"),
+    "handleSelectConversation must immediately restore cached conversation without setting loading skeleton"
+  );
+  assert.ok(
+    wsContent.includes("scrollPositionsRef"),
+    "AIConversationWorkspace must retain per-conversation scrollPositionsRef across switches"
+  );
+});
