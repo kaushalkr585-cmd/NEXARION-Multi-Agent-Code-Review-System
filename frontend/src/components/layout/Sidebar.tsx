@@ -470,14 +470,14 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(
             className="hidden md:flex fixed top-0 bottom-0 left-0 z-40 w-16 h-full h-[100dvh] bg-[#070707] border-r border-white/10 flex-col items-center py-3 select-none overflow-visible transition-all duration-200"
             aria-label="Collapsed navigation"
           >
-            {/* Top Section */}
-            <div className="flex flex-col items-center gap-2 w-full flex-shrink-0">
+            {/* Top Section: Brand & Quick Actions */}
+            <div className="flex flex-col items-center gap-1 w-full flex-shrink-0">
               {/* Nexarion Logo */}
               <div
-                className="relative group w-10 h-10 rounded-xl flex items-center justify-center text-white select-none"
+                className="relative group w-9 h-9 rounded-lg flex items-center justify-center text-white select-none mb-0.5"
                 aria-label="Nexarion"
               >
-                <LogoIcon size={24} />
+                <LogoIcon size={22} />
                 <RailTooltip label="Nexarion" />
               </div>
 
@@ -486,16 +486,16 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(
                 <button
                   type="button"
                   onClick={onToggleCollapse}
-                  className="relative group w-10 h-10 rounded-xl flex items-center justify-center text-neutral-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
+                  className="relative group w-9 h-9 rounded-lg flex items-center justify-center text-neutral-400 hover:text-white hover:bg-white/[0.08] transition-colors cursor-pointer"
                   title="Expand sidebar"
                   aria-label="Expand sidebar"
                 >
                   <svg
-                    className="w-5 h-5 text-neutral-400 group-hover:text-white transition-colors"
+                    className="w-[18px] h-[18px] text-neutral-400 group-hover:text-white transition-colors"
                     viewBox="0 0 24 24"
                     fill="none"
                     stroke="currentColor"
-                    strokeWidth="2"
+                    strokeWidth="1.75"
                     strokeLinecap="round"
                     strokeLinejoin="round"
                   >
@@ -511,11 +511,11 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(
               <button
                 type="button"
                 onClick={onNewChat}
-                className="relative group w-10 h-10 rounded-xl bg-white/10 hover:bg-white/15 active:bg-white/20 text-white border border-white/15 flex items-center justify-center transition-colors cursor-pointer shadow-sm"
+                className="relative group w-9 h-9 rounded-lg bg-white/[0.08] hover:bg-white/[0.15] active:bg-white/20 text-white flex items-center justify-center transition-colors cursor-pointer"
                 title="New Chat"
                 aria-label="New chat"
               >
-                <PlusIcon className="w-5 h-5 text-white" />
+                <PlusIcon className="w-[18px] h-[18px] text-white" />
                 <RailTooltip label="New chat" />
               </button>
 
@@ -524,21 +524,21 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(
                 <button
                   type="button"
                   onClick={onOpenSearch}
-                  className="relative group w-10 h-10 rounded-xl flex items-center justify-center text-neutral-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
+                  className="relative group w-9 h-9 rounded-lg flex items-center justify-center text-neutral-400 hover:text-white hover:bg-white/[0.08] transition-colors cursor-pointer"
                   title="Search chats"
                   aria-label="Search chats"
                 >
-                  <SearchIcon className="w-5 h-5 text-neutral-400 group-hover:text-white transition-colors" />
+                  <SearchIcon className="w-[18px] h-[18px] text-neutral-400 group-hover:text-white transition-colors" />
                   <RailTooltip label="Search chats" shortcut="Ctrl+K" />
                 </button>
               )}
             </div>
 
             {/* Divider */}
-            <div className="w-8 h-px bg-white/10 my-2 flex-shrink-0" />
+            <div className="w-6 h-px bg-white/10 my-2.5 flex-shrink-0" />
 
-            {/* Middle Section */}
-            <div className="flex flex-col items-center gap-2 w-full flex-shrink-0">
+            {/* Middle Section: Workspace Views */}
+            <div className="flex flex-col items-center gap-1 w-full flex-shrink-0">
               {navItems.map((item) => {
                 const Icon = item.icon;
                 const isActive = currentView === item.id;
@@ -547,18 +547,18 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(
                     key={item.id}
                     type="button"
                     onClick={() => onSelectView(item.id)}
-                    className={`relative group w-10 h-10 rounded-xl flex items-center justify-center transition-colors cursor-pointer ${
+                    className={`relative group w-9 h-9 rounded-lg flex items-center justify-center transition-colors cursor-pointer ${
                       isActive
                         ? "bg-white/15 text-white border border-white/20 shadow-sm"
-                        : "text-neutral-400 hover:text-white hover:bg-white/10"
+                        : "text-neutral-400 hover:text-white hover:bg-white/[0.08]"
                     }`}
                     aria-label={item.label}
                   >
                     <Icon
-                      className={`w-5 h-5 flex-shrink-0 ${isActive ? "text-white" : "text-neutral-400 group-hover:text-white transition-colors"}`}
+                      className={`w-[18px] h-[18px] flex-shrink-0 ${isActive ? "text-white" : "text-neutral-400 group-hover:text-white transition-colors"}`}
                     />
                     {Boolean(item.badgeCount && item.badgeCount > 0) && (
-                      <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-amber-400" />
+                      <span className="absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-amber-400" />
                     )}
                     <RailTooltip
                       label={item.label}
@@ -572,36 +572,39 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(
 
               {/* GitHub PRs */}
               {onOpenGitHub && (
-                <button
-                  type="button"
-                  onClick={onOpenGitHub}
-                  className="relative group w-10 h-10 rounded-xl flex items-center justify-center text-neutral-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
-                  aria-label="GitHub Pull Requests"
-                >
-                  <svg
-                    className="w-5 h-5 text-neutral-400 group-hover:text-white transition-colors"
-                    viewBox="0 0 16 16"
-                    fill="currentColor"
+                <>
+                  <div className="w-6 h-px bg-white/10 my-1.5 flex-shrink-0" />
+                  <button
+                    type="button"
+                    onClick={onOpenGitHub}
+                    className="relative group w-9 h-9 rounded-lg flex items-center justify-center text-neutral-400 hover:text-white hover:bg-white/[0.08] transition-colors cursor-pointer"
+                    aria-label="GitHub Pull Requests"
                   >
-                    <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.012 8.012 0 0 0 16 8c0-4.42-3.58-8-8-8z" />
-                  </svg>
-                  <RailTooltip label="GitHub PRs" />
-                </button>
+                    <svg
+                      className="w-[17px] h-[17px] text-neutral-400 group-hover:text-white transition-colors"
+                      viewBox="0 0 16 16"
+                      fill="currentColor"
+                    >
+                      <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.012 8.012 0 0 0 16 8c0-4.42-3.58-8-8-8z" />
+                    </svg>
+                    <RailTooltip label="GitHub PRs" />
+                  </button>
+                </>
               )}
             </div>
 
             {/* Bottom Section: User account (or Settings + Sign In when unauthenticated) */}
-            <div className="mt-auto flex flex-col items-center gap-2 w-full flex-shrink-0 pt-2">
-              <div className="w-8 h-px bg-white/10 mb-1 flex-shrink-0" />
+            <div className="mt-auto flex flex-col items-center gap-1.5 w-full flex-shrink-0 pt-2">
+              <div className="w-6 h-px bg-white/10 mb-1 flex-shrink-0" />
 
               {!user && (
                 <button
                   type="button"
                   onClick={onOpenSettings}
-                  className="relative group w-10 h-10 rounded-xl flex items-center justify-center text-neutral-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
+                  className="relative group w-9 h-9 rounded-lg flex items-center justify-center text-neutral-400 hover:text-white hover:bg-white/[0.08] transition-colors cursor-pointer"
                   aria-label="Settings"
                 >
-                  <SettingsIcon className="w-5 h-5 text-neutral-400 group-hover:text-white transition-colors" />
+                  <SettingsIcon className="w-[18px] h-[18px] text-neutral-400 group-hover:text-white transition-colors" />
                   <RailTooltip label="Settings" />
                 </button>
               )}
@@ -618,13 +621,13 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(
                   }
                   aria-haspopup="menu"
                   aria-expanded={accountMenuSource === "collapsed"}
-                  className="relative group w-10 h-10 rounded-xl flex items-center justify-center hover:bg-white/10 transition-colors cursor-pointer"
+                  className="relative group w-9 h-9 rounded-lg flex items-center justify-center hover:bg-white/[0.08] transition-colors cursor-pointer"
                   aria-label={`User profile: ${user.name}`}
                 >
                   <UserAvatar
                     name={user.name}
                     avatarUrl={user.avatar_url}
-                    sizeClass="w-8 h-8"
+                    sizeClass="w-7 h-7"
                     textClass="text-xs"
                   />
                   <RailTooltip label={user.name || user.email || "Account"} />
@@ -633,15 +636,15 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(
                 <button
                   type="button"
                   onClick={onOpenAuth}
-                  className="relative group w-10 h-10 rounded-xl flex items-center justify-center text-neutral-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
+                  className="relative group w-9 h-9 rounded-lg flex items-center justify-center text-neutral-400 hover:text-white hover:bg-white/[0.08] transition-colors cursor-pointer"
                   aria-label="Sign In / Register"
                 >
                   <svg
-                    className="w-5 h-5 text-neutral-400 group-hover:text-white transition-colors"
+                    className="w-[18px] h-[18px] text-neutral-400 group-hover:text-white transition-colors"
                     viewBox="0 0 24 24"
                     fill="none"
                     stroke="currentColor"
-                    strokeWidth="2"
+                    strokeWidth="1.75"
                     strokeLinecap="round"
                     strokeLinejoin="round"
                   >
