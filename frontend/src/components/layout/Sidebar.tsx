@@ -107,7 +107,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(
     isCollapsed = false,
     onToggleCollapse,
     adminNewFeedbackCount = 0,
-    sidebarWidth = 260,
+    sidebarWidth = 240,
     onResizeWidth,
   }) => {
     const [confirmDeleteReviewId, setConfirmDeleteReviewId] = useState<
@@ -149,7 +149,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(
 
     const isDraggingRef = useRef(false);
     const dragStartXRef = useRef(0);
-    const dragStartWidthRef = useRef(260);
+    const dragStartWidthRef = useRef(240);
 
     const handleResizePointerDown = useCallback(
       (e: React.PointerEvent) => {
@@ -394,10 +394,10 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(
       return (
         <div
           key={conv.id}
-          className={`group relative flex items-center justify-between px-3 py-2 rounded-xl text-[13px] transition-colors ${
+          className={`group relative flex items-center justify-between px-3 py-2 rounded-xl text-[13px] border transition-colors ${
             isActive
-              ? "bg-white/12 text-white font-medium shadow-sm"
-              : "text-neutral-400 hover:text-neutral-200 hover:bg-white/5"
+              ? "bg-white/10 text-white font-medium border-white/10 shadow-sm"
+              : "text-neutral-400 border-transparent hover:text-neutral-200 hover:bg-white/[0.05]"
           }`}
         >
           <button
@@ -778,7 +778,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(
                     onNewReview();
                     if (onCloseMobile) onCloseMobile();
                   }}
-                  className="flex items-center justify-center gap-1 min-h-[42px] py-2 px-3 text-[13px] sm:text-sm font-medium rounded-xl bg-white/5 hover:bg-white/10 active:bg-white/20 text-neutral-300 hover:text-white border border-white/10 transition-all cursor-pointer"
+                  className="flex items-center justify-center gap-1 min-h-[42px] py-2 px-3 text-[13px] sm:text-sm font-medium rounded-xl bg-white/[0.05] hover:bg-white/10 active:bg-white/20 text-neutral-300 hover:text-white border border-transparent hover:border-white/10 transition-all cursor-pointer"
                   title="Review a new code diff"
                 >
                   <span>+ Review</span>
@@ -825,10 +825,10 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(
                       onSelectView(item.id);
                       if (onCloseMobile) onCloseMobile();
                     }}
-                    className={`w-full min-h-[38px] flex items-center gap-3 px-3 py-1.5 text-[13px] font-medium rounded-xl transition-colors text-left cursor-pointer ${
+                    className={`w-full min-h-[38px] flex items-center gap-3 px-3 py-1.5 text-[13px] font-medium rounded-xl border transition-colors text-left cursor-pointer ${
                       isActive
-                        ? "bg-white/12 text-white border border-white/20 shadow-sm"
-                        : "text-neutral-400 hover:text-neutral-200 hover:bg-white/5"
+                        ? "bg-white/10 text-white border-white/15 shadow-sm"
+                        : "text-neutral-400 border-transparent hover:text-neutral-200 hover:bg-white/[0.05]"
                     }`}
                   >
                     <Icon
@@ -857,7 +857,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(
                     onOpenGitHub();
                     if (onCloseMobile) onCloseMobile();
                   }}
-                  className="w-full flex items-center justify-between px-3 py-2 rounded-xl bg-white/[0.03] hover:bg-white/[0.08] active:bg-white/15 border border-white/10 text-xs text-neutral-300 hover:text-white transition-colors cursor-pointer"
+                  className="w-full flex items-center justify-between px-3 py-2 rounded-xl bg-white/[0.03] hover:bg-white/[0.08] active:bg-white/15 border border-transparent hover:border-white/10 text-xs text-neutral-300 hover:text-white transition-colors cursor-pointer"
                   title="Open GitHub Pull Requests"
                 >
                   <div className="flex items-center gap-2">
@@ -881,13 +881,13 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(
             <div className="pt-2 border-t border-white/10 space-y-3">
             {/* Active / Archived Toggle */}
             <div className="space-y-2">
-              <div className="flex items-center p-0.5 bg-white/[0.04] rounded-lg border border-white/10 text-xs sm:text-[13px]">
+              <div className="flex items-center p-0.5 bg-white/[0.04] rounded-lg text-xs sm:text-[13px]">
                 <button
                   type="button"
                   onClick={() => setShowArchived(false)}
                   className={`flex-1 py-1 px-2 rounded-md transition-all text-center font-medium cursor-pointer ${
                     !showArchived
-                      ? "bg-white/15 text-white shadow-sm"
+                      ? "bg-white/10 text-white shadow-sm"
                       : "text-neutral-400 hover:text-white"
                   }`}
                 >
@@ -898,7 +898,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(
                   onClick={() => setShowArchived(true)}
                   className={`flex-1 py-1 px-2 rounded-md transition-all text-center font-medium flex items-center justify-center gap-1.5 cursor-pointer ${
                     showArchived
-                      ? "bg-white/15 text-white shadow-sm"
+                      ? "bg-white/10 text-white shadow-sm"
                       : "text-neutral-400 hover:text-white"
                   }`}
                 >

@@ -180,7 +180,7 @@ test("CSS and App layout integrate centralized --sidebar-width, dynamic resizing
   const appSrc = fs.readFileSync(APP_PATH, "utf8");
 
   // :root defines --sidebar-width and --sidebar-collapsed-width
-  assert.match(css, /--sidebar-width:\s*260px;/);
+  assert.match(css, /--sidebar-width:\s*240px;/);
   assert.match(css, /--sidebar-collapsed-width:\s*0px;/);
 
   // Resize handle styles

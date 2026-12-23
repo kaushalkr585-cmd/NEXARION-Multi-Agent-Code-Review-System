@@ -120,7 +120,7 @@ export const App: React.FC = () => {
         if (parsed >= 220 && parsed <= 420) return parsed;
       }
     } catch {}
-    return 260;
+    return 240;
   });
 
   const handleResizeSidebarWidth = useCallback((width: number) => {
@@ -2917,6 +2917,7 @@ export const App: React.FC = () => {
                 onFeedbackMessage={handleFeedbackMessage}
                 onRetryMessage={handleRetryMessage}
                 onStopGeneration={handleStopGeneration}
+                isSidebarCollapsed={isSidebarCollapsed}
                 initialPrompt={pendingComposerPrompt}
                 onPromptConsumed={() => setPendingComposerPrompt(null)}
                 greetingSeed={greetingSeed}

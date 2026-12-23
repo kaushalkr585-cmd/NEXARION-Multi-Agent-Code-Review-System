@@ -143,7 +143,7 @@ export const CodeBlock: React.FC<{ language: string; code: string }> = React.mem
       <div
         data-code-block="true"
         data-ask-nexarion-ignore="true"
-        className="nx-code-block my-3.5 rounded-xl overflow-hidden border border-white/12 bg-[#070709] font-mono text-xs shadow-sm w-full max-w-full min-w-0"
+        className="nx-code-block my-3.5 rounded-xl overflow-hidden border border-white/[0.12] bg-[#070709] font-mono text-xs shadow-sm w-full max-w-full min-w-0"
       >
         <div className="flex flex-wrap items-center justify-between gap-1.5 sm:gap-2 px-3 sm:px-4 py-1.5 sm:py-2 bg-white/[0.04] border-b border-white/10 text-neutral-300 text-xs select-none min-w-0">
           <div className="flex items-center gap-2 min-w-0 max-w-full">
@@ -461,7 +461,7 @@ const MARKDOWN_COMPONENTS: Components = {
       {children}
     </blockquote>
   ),
-  hr: () => <hr className="my-5 border-0 border-t border-white/12 w-full" />,
+  hr: () => <hr className="my-5 border-0 border-t border-white/[0.12] w-full" />,
   ul: ({ className, children }) => {
     const isTaskList = Boolean(className && className.includes("contains-task-list"));
     return (
@@ -541,7 +541,7 @@ const MARKDOWN_COMPONENTS: Components = {
   },
   code: ({ className, children }) => (
     <code
-      className={`px-1.5 py-0.5 mx-[1px] rounded-md bg-white/[0.09] text-neutral-100 font-mono text-[0.85em] border border-white/10 select-text [overflow-wrap:anywhere] break-normal ${
+      className={`px-1 py-[1px] mx-0 rounded-[5px] bg-white/[0.09] text-neutral-100 font-mono text-[0.85em] border border-white/10 select-text [overflow-wrap:anywhere] break-normal ${
         className || ""
       }`.trim()}
     >
@@ -556,7 +556,7 @@ const MARKDOWN_COMPONENTS: Components = {
         src={safeSrc}
         alt={alt || ""}
         loading="lazy"
-        className="my-3 block h-auto max-w-full rounded-xl border border-white/12 bg-black/40"
+        className="my-3 block h-auto max-w-full rounded-xl border border-white/[0.12] bg-black/40"
       />
     );
   },

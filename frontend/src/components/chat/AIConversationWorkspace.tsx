@@ -97,6 +97,7 @@ interface AIConversationWorkspaceProps {
   ) => Promise<void>;
   onRetryMessage?: (failedMsgId: string) => Promise<void>;
   onStopGeneration?: () => void;
+  isSidebarCollapsed?: boolean;
   onNewConversation: () => void;
   onDeleteConversation?: (id: string) => void;
   onStartReview: (sampleDiff?: string) => void;
@@ -139,6 +140,7 @@ export const AIConversationWorkspace: React.FC<AIConversationWorkspaceProps> = R
   onFeedbackMessage,
   onRetryMessage,
   onStopGeneration,
+  isSidebarCollapsed = false,
   onNewConversation,
   onDeleteConversation,
   onStartReview,
@@ -949,14 +951,16 @@ export const AIConversationWorkspace: React.FC<AIConversationWorkspaceProps> = R
         </div>
 
         <div className="flex items-center gap-2.5">
-          <button
-            onClick={handleNewConversationClick}
-            className="flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-neutral-300 hover:text-white bg-white/5 hover:bg-white/10 rounded-lg border border-white/10 transition-colors cursor-pointer"
-            title="Start new thread"
-          >
-            <PlusIcon className="w-4 h-4" />
-            <span className="hidden sm:inline text-xs sm:text-[13px] font-medium">New Thread</span>
-          </button>
+          {isSidebarCollapsed && (
+            <button
+              onClick={handleNewConversationClick}
+              className="flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-neutral-300 hover:text-white bg-white/5 hover:bg-white/10 rounded-lg border border-white/10 transition-colors cursor-pointer"
+              title="Start new thread"
+            >
+              <PlusIcon className="w-4 h-4" />
+              <span className="hidden sm:inline text-xs sm:text-[13px] font-medium">New Thread</span>
+            </button>
+          )}
 
           {conversation && onDeleteConversation && (
             confirmDeleteActive ? (
@@ -1428,7 +1432,7 @@ export const AIConversationWorkspace: React.FC<AIConversationWorkspaceProps> = R
       </div>
 
       <div className={`chat-composer-wrapper flex-shrink-0 shrink-0 w-full min-w-0 box-border ${CHAT_HORIZONTAL_PADDING_CLASS} py-2 sm:py-3 pb-[max(0.5rem,env(safe-area-inset-bottom))] border-t border-white/10 bg-black/85 backdrop-blur-lg z-20`}>
-        <div className={CHAT_COLUMN_CONTAINER_CLASS}>
+        <div className={`${CHAT_COLUMN_CONTAINER_CLASS}${messages.length > 0 ? " md:pl-[42px] lg:pl-[46px]" : ""}`}>
         {showDiffInput && (
           <div className="mb-2 p-2.5 sm:p-3 rounded-xl bg-neutral-900/80 border border-white/15 animate-fade-in">
             <div className="flex items-center justify-between mb-1.5">
@@ -1656,11 +1660,11 @@ export const AIConversationWorkspace: React.FC<AIConversationWorkspaceProps> = R
                 placeholder={
                   githubMode
                     ? activeRepoContext
-                      ? `Ask NEXARION about ${activeRepoContext.repository_full_name}...`
-                      : "Ask NEXARION about your GitHub repositories..."
+                      ? `Ask Nexarion about ${activeRepoContext.repository_full_name}...`
+                      : "Ask Nexarion about your GitHub repositories..."
                     : attachments.length > 0
-                    ? `Ask NEXARION about ${attachments.map((a) => a.filename).join(", ")}...`
-                    : "Ask NEXARION about your code..."
+                    ? `Ask Nexarion about ${attachments.map((a) => a.filename).join(", ")}...`
+                    : "Ask Nexarion about your code..."
                 }
                 rows={1}
                 disabled={isSending}
@@ -1753,9 +1757,8 @@ export const AIConversationWorkspace: React.FC<AIConversationWorkspaceProps> = R
           </div>
         </form>
 
-        <div className="hidden sm:flex items-center justify-between mt-2 px-2 text-[10px] text-neutral-500 font-mono">
-          <span>Press Enter to send, Shift + Enter for newline</span>
-          <span>NEXARION Multi-Agent Intelligence</span>
+        <div className="hidden sm:flex items-center justify-between mt-1.5 px-2 text-[10.5px] text-neutral-400/75 font-mono">
+          <span>Enter to send · Shift + Enter for new line</span>
         </div>
         </div>
       </div>
