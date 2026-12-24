@@ -1960,11 +1960,11 @@ export const AIConversationWorkspace: React.FC<AIConversationWorkspaceProps> = R
                   <button
                     type="button"
                     onClick={onStopGeneration}
-                    className="w-8 h-8 sm:w-9 sm:h-9 rounded-full bg-white text-black hover:bg-neutral-200 active:scale-95 transition-all duration-200 flex items-center justify-center cursor-pointer"
+                    className="w-9 h-9 sm:w-10 sm:h-10 rounded-full bg-white text-black hover:bg-neutral-200 active:scale-95 transition-all duration-200 flex items-center justify-center cursor-pointer"
                     title="Stop generating"
                     aria-label="Stop generation"
                   >
-                    <StopSquareIcon className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-black" />
+                    <StopSquareIcon className="w-5 h-5 sm:w-[22px] sm:h-[22px] text-black" />
                   </button>
                 ) : (
                   <button
