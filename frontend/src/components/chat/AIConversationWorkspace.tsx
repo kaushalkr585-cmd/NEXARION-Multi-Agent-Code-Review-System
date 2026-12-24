@@ -1964,7 +1964,7 @@ export const AIConversationWorkspace: React.FC<AIConversationWorkspaceProps> = R
                     title="Stop generating"
                     aria-label="Stop generation"
                   >
-                    <StopSquareIcon className="w-5 h-5 sm:w-[22px] sm:h-[22px] text-black" />
+                    <StopSquareIcon className="w-4 h-4 sm:w-[18px] sm:h-[18px] text-black" />
                   </button>
                 ) : (
                   <button
