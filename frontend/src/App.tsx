@@ -51,6 +51,7 @@ import { ResourceModal, type ResourceType } from "./components/modals/ResourceMo
 import { GitHubPrPickerModal } from "./components/github/GitHubPrPickerModal";
 import { ChatSearchModal } from "./components/chat/ChatSearchModal";
 import { BackIcon, CloseIcon, CodeIcon, MenuIcon, PlusIcon, SearchIcon, SettingsIcon } from "./components/icons/Icons";
+import { hasUserBeenWelcomed, markUserWelcomed } from "./components/chat/greetings";
 import { useDocumentTitle } from "./hooks/useDocumentTitle";
 import { getViewFromPath, getPathFromView } from "./utils/router";
 import { sharedNexarionEmotionStore } from "./components/mascot/nexarionEmotionEngine";
@@ -503,6 +504,8 @@ export const App: React.FC = () => {
   const [isSendingMessage, setIsSendingMessage] = useState(false);
   const [pendingComposerPrompt, setPendingComposerPrompt] = useState<string | null>(null);
   const [greetingSeed, setGreetingSeed] = useState(0);
+  const [isFirstLoginWelcome, setIsFirstLoginWelcome] = useState(false);
+  const oauthLoginTokenRef = useRef(false);
   const abortControllerRef = useRef<AbortController | null>(null);
   const activeStreamControllersRef = useRef<Map<string, AbortController>>(new Map());
   const streamedContentRef = useRef<Map<string, string>>(new Map());
@@ -691,6 +694,7 @@ export const App: React.FC = () => {
 
   const clearUserData = () => {
     setUser(null);
+    setIsFirstLoginWelcome(false);
     setConversations([]);
     setActiveConversationId(undefined);
     setActiveConversation(null);
@@ -818,6 +822,13 @@ export const App: React.FC = () => {
 
       const me = await authApi.getMe();
       setUser(me);
+      if (oauthLoginTokenRef.current || !hasUserBeenWelcomed(me.id)) {
+        oauthLoginTokenRef.current = false;
+        markUserWelcomed(me.id);
+        setIsFirstLoginWelcome(true);
+        setGreetingSeed((n) => n + 1);
+        sharedNexarionEmotionStore.dispatch({ type: "USER_LOGGED_IN", userName: me.name });
+      }
       try {
         sessionStorage.setItem("nexarion_user_cache", JSON.stringify(me));
       } catch {
@@ -842,6 +853,7 @@ export const App: React.FC = () => {
     const reauthError = params.get("reauth_error");
 
     if (urlToken) {
+      oauthLoginTokenRef.current = true;
       setToken(urlToken);
       const cleanPath =
         window.location.pathname === "/auth/google/callback" ? "/" : window.location.pathname;
@@ -3019,6 +3031,8 @@ export const App: React.FC = () => {
                 initialPrompt={pendingComposerPrompt}
                 onPromptConsumed={() => setPendingComposerPrompt(null)}
                 greetingSeed={greetingSeed}
+                isFirstLoginWelcome={isFirstLoginWelcome}
+                onConsumeFirstLoginWelcome={() => setIsFirstLoginWelcome(false)}
                 githubMode={githubMode}
                 onToggleGitHubMode={(next) => {
                   const target = typeof next === "boolean" ? next : !githubMode;
@@ -3244,6 +3258,10 @@ export const App: React.FC = () => {
         onSuccess={(newUser) => {
           setAuthNotice(null);
           setUser(newUser);
+          markUserWelcomed(newUser.id);
+          setIsFirstLoginWelcome(true);
+          setGreetingSeed((n) => n + 1);
+          sharedNexarionEmotionStore.dispatch({ type: "USER_LOGGED_IN", userName: newUser.name });
           loadUserData(newUser);
         }}
       />

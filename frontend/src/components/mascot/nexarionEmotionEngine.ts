@@ -71,6 +71,7 @@ export const MASCOT_EMOTION_LABELS: Record<MascotEmotion, string> = {
 export type MascotEvent =
   | { type: "USER_INTERACTION" }
   | { type: "USER_RETURNED" }
+  | { type: "USER_LOGGED_IN"; userName?: string }
   | { type: "NEW_CONVERSATION_OPENED" }
   | { type: "USER_TYPING"; text: string }
   | { type: "USER_STOPPED_TYPING" }
@@ -477,6 +478,20 @@ export function reduceEmotionState(
           : now + config.welcomingDurationMs,
       };
       return { ...next, emotion: resolveDisplayedEmotion(next, now) };
+    }
+
+    case "USER_LOGGED_IN": {
+      const baseNext: EmotionEngineState = {
+        ...createInitialEmotionState(now),
+        isHovered: state.isHovered,
+      };
+      return setTransient(
+        baseNext,
+        "excited",
+        "task_completion",
+        Math.max(config.excitedDurationMs, 4200),
+        now,
+      );
     }
 
     case "NEW_CONVERSATION_OPENED": {

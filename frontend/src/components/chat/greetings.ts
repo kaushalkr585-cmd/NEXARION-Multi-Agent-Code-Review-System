@@ -552,6 +552,69 @@ export function extractDisplayName(user: User | null | undefined): string | unde
   return firstName.charAt(0).toUpperCase() + firstName.slice(1);
 }
 
+export const FIRST_LOGIN_WELCOMED_USERS_KEY = "nexarion_welcomed_users";
+
+export function getWelcomeDisplayName(user: User | null | undefined): string | undefined {
+  const fromName = extractDisplayName(user);
+  if (fromName) return fromName;
+
+  const gh = user?.github_username?.trim();
+  if (gh && gh.length <= 30) {
+    return gh;
+  }
+
+  const email = user?.email?.trim();
+  if (email && email.includes("@")) {
+    const localPart = email.split("@")[0]?.replace(/[._-]+/g, " ").trim().split(/\s+/)[0];
+    if (localPart && localPart.length > 0 && localPart.length <= 30) {
+      return localPart.charAt(0).toUpperCase() + localPart.slice(1);
+    }
+  }
+  return undefined;
+}
+
+export function getFirstLoginGreeting(
+  user: User | null | undefined
+): GreetingData & { userName?: string } {
+  const userName = getWelcomeDisplayName(user);
+  return {
+    id: "first-login-welcome",
+    heading: userName ? `Welcome ${userName}` : "Welcome",
+    subtitle: "Good to see you — ready to build, debug, and review code together.",
+    category: "welcome_back",
+    userName,
+  };
+}
+
+export function hasUserBeenWelcomed(userId: string | null | undefined): boolean {
+  if (!userId || typeof window === "undefined" || !window.localStorage) return false;
+  try {
+    const raw = window.localStorage.getItem(FIRST_LOGIN_WELCOMED_USERS_KEY);
+    if (!raw) return false;
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) && parsed.includes(userId);
+  } catch {
+    return false;
+  }
+}
+
+export function markUserWelcomed(userId: string | null | undefined): void {
+  if (!userId || typeof window === "undefined" || !window.localStorage) return;
+  try {
+    const raw = window.localStorage.getItem(FIRST_LOGIN_WELCOMED_USERS_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    const list: string[] = Array.isArray(parsed)
+      ? parsed.filter((id): id is string => typeof id === "string")
+      : [];
+    if (!list.includes(userId)) {
+      list.push(userId);
+      window.localStorage.setItem(FIRST_LOGIN_WELCOMED_USERS_KEY, JSON.stringify(list.slice(-25)));
+    }
+  } catch {
+    // Ignore storage quota or restricted context
+  }
+}
+
 export function getTimeBucket(date: Date = new Date()): TimeBucket {
   const hour = date.getHours();
   if (hour >= 5 && hour < 12) return "morning";

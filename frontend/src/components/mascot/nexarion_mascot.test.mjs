@@ -287,20 +287,22 @@ test("Emotion priority enforces errors > active processing > completion > feedba
   state = expireTransientEmotion(state, t0 + 20_700 + DEFAULT_EMOTION_CONFIG.concernedDurationMs);
   assert.equal(state.emotion, "neutral");
 
-  // Sleeping -> USER_RETURNED -> welcoming
+  // Sleeping -> USER_RETURNED -> welcoming; USER_LOGGED_IN -> excited (4.2s welcome)
   state = reduceEmotionState(state, { type: "INACTIVITY_TIMEOUT" }, t0 + 100_000);
   assert.equal(state.emotion, "sleeping");
   state = reduceEmotionState(state, { type: "USER_RETURNED" }, t0 + 101_000);
   assert.equal(state.emotion, "welcoming");
-
-  // Consecutive on-click interactions cycle expressive reactions (playful -> excited -> proud -> surprised)
-  state = reduceEmotionState(state, { type: "MASCOT_CLICK" }, t0 + 105_000);
-  assert.equal(state.emotion, "playful");
-  state = reduceEmotionState(state, { type: "MASCOT_CLICK" }, t0 + 105_200);
+  state = reduceEmotionState(state, { type: "USER_LOGGED_IN", userName: "Kushal" }, t0 + 102_000);
   assert.equal(state.emotion, "excited");
-  state = reduceEmotionState(state, { type: "MASCOT_CLICK" }, t0 + 105_400);
+
+  // Consecutive on-click interactions after first-login excited welcome settles cycle playful -> excited -> proud -> surprised
+  state = reduceEmotionState(state, { type: "MASCOT_CLICK" }, t0 + 107_000);
+  assert.equal(state.emotion, "playful");
+  state = reduceEmotionState(state, { type: "MASCOT_CLICK" }, t0 + 107_200);
+  assert.equal(state.emotion, "excited");
+  state = reduceEmotionState(state, { type: "MASCOT_CLICK" }, t0 + 107_400);
   assert.equal(state.emotion, "proud");
-  state = reduceEmotionState(state, { type: "MASCOT_CLICK" }, t0 + 105_600);
+  state = reduceEmotionState(state, { type: "MASCOT_CLICK" }, t0 + 107_600);
   assert.equal(state.emotion, "surprised");
 });
 
@@ -543,5 +545,7 @@ test("Chat workspace, toolbar, and App.tsx wire all lifecycle events to sharedNe
   assert.ok(app.includes('type: "CODE_REVIEW_COMPLETED"'));
   assert.ok(app.includes('type: "AUDIT_PASSED_CLEAN"'));
   assert.ok(app.includes('type: "CRITICAL_FINDINGS_DETECTED"'));
+  assert.ok(app.includes('type: "USER_LOGGED_IN"'));
+  assert.ok(ws.includes('data-testid="first-login-welcome-heading"'));
   assert.ok(status.includes("<NexarionMascot"));
 });

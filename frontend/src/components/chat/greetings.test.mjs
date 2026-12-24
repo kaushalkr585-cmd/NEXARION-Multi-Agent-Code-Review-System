@@ -8,8 +8,10 @@ import {
   CURATED_SUBTITLES,
   GREETING_LIBRARY,
   extractDisplayName,
+  getFirstLoginGreeting,
   getPersonalizedGreeting,
   getTimeBucket,
+  getWelcomeDisplayName,
   resetGreetingHistory,
 } from "./greetings.ts";
 
@@ -108,6 +110,32 @@ test("getPersonalizedGreeting personalizes occasionally when name is available a
     assert.ok(!neutral.heading.includes("undefined"));
     assert.ok(!neutral.heading.includes("null"));
   }
+});
+
+test("getFirstLoginGreeting greets user dynamically as 'Welcome <user_name>'", () => {
+  const withFull = getFirstLoginGreeting({ id: "u1", name: "Kushal Kumar", email: "k@example.com" });
+  assert.equal(withFull.heading, "Welcome Kushal");
+  assert.equal(withFull.userName, "Kushal");
+
+  const withLower = getFirstLoginGreeting({ id: "u2", name: "aria", email: "a@example.com" });
+  assert.equal(withLower.heading, "Welcome Aria");
+  assert.equal(withLower.userName, "Aria");
+
+  const withGithub = getFirstLoginGreeting({
+    id: "u3",
+    name: "",
+    email: "dev@example.com",
+    github_username: "octocat",
+  });
+  assert.equal(withGithub.heading, "Welcome octocat");
+
+  const withEmailOnly = getFirstLoginGreeting({
+    id: "u4",
+    name: "alex.dev@example.com",
+    email: "alex.dev@example.com",
+  });
+  assert.equal(getWelcomeDisplayName({ name: "alex.dev@example.com", email: "alex.dev@example.com" }), "Alex");
+  assert.equal(withEmailOnly.heading, "Welcome Alex");
 });
 
 test("Time-aware greetings respect user local time buckets cleanly", () => {

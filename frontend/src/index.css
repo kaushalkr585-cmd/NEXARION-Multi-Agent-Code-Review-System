@@ -323,6 +323,55 @@ body {
   animation: greetingCardsEntrance 0.5s cubic-bezier(0.16, 1, 0.3, 1) 0.22s both;
 }
 
+@keyframes firstLoginWelcomePop {
+  0% {
+    opacity: 0;
+    transform: translateY(14px) scale(0.92);
+  }
+  55% {
+    opacity: 1;
+    transform: translateY(-3px) scale(1.03);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes firstLoginNameHighlight {
+  0% {
+    opacity: 0;
+    transform: translateY(6px) scale(0.96);
+    letter-spacing: 0.04em;
+  }
+  60% {
+    opacity: 1;
+    transform: translateY(-2px) scale(1.04);
+    letter-spacing: -0.01em;
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+    letter-spacing: -0.02em;
+  }
+}
+
+.animate-first-login-welcome {
+  animation: firstLoginWelcomePop 0.65s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-first-login-name {
+  display: inline-block;
+  animation: firstLoginNameHighlight 0.72s cubic-bezier(0.22, 1, 0.36, 1) 0.1s both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-first-login-welcome,
+  .animate-first-login-name {
+    animation: none !important;
+  }
+}
+
 @keyframes thinkingPulse {
 
   0%,

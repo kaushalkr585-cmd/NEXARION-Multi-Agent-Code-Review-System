@@ -37,7 +37,7 @@ import {
 import { MarkdownCodeActionContext, MarkdownContent } from "./MarkdownContent";
 import { MessageActionToolbar } from "./MessageActionToolbar";
 import type { SelectedModel } from "./ModelSelector";
-import { getPersonalizedGreeting } from "./greetings";
+import { getFirstLoginGreeting, getPersonalizedGreeting } from "./greetings";
 import { AdaptiveStatusIndicator } from "./AdaptiveStatusIndicator";
 import { AskNexarionSelectionHandler } from "./AskNexarionSelectionHandler";
 import { FilePreviewModal } from "./FilePreviewModal";
@@ -114,6 +114,8 @@ interface AIConversationWorkspaceProps {
   initialPrompt?: string | null;
   onPromptConsumed?: () => void;
   greetingSeed?: number;
+  isFirstLoginWelcome?: boolean;
+  onConsumeFirstLoginWelcome?: () => void;
   githubMode?: boolean;
   onToggleGitHubMode?: (next?: boolean) => void;
   githubStatus?: GitHubStatus | null;
@@ -156,6 +158,8 @@ export const AIConversationWorkspace: React.FC<AIConversationWorkspaceProps> = R
   initialPrompt,
   onPromptConsumed,
   greetingSeed = 0,
+  isFirstLoginWelcome = false,
+  onConsumeFirstLoginWelcome,
   githubMode = false,
   onToggleGitHubMode,
   githubStatus = null,
@@ -442,27 +446,35 @@ export const AIConversationWorkspace: React.FC<AIConversationWorkspaceProps> = R
   const prevUserIdRef = useRef(user?.id);
   const prevUserNameRef = useRef(user?.name);
   const prevGreetingSeedRef = useRef(greetingSeed);
+  const prevFirstLoginRef = useRef(isFirstLoginWelcome);
 
   useEffect(() => {
     const convChanged = conversation?.id !== prevConvIdRef.current;
     const userChanged =
       user?.id !== prevUserIdRef.current || user?.name !== prevUserNameRef.current;
     const seedChanged = greetingSeed !== prevGreetingSeedRef.current;
+    const firstLoginChanged = isFirstLoginWelcome !== prevFirstLoginRef.current;
 
-    if (convChanged || userChanged || seedChanged) {
+    if (convChanged || userChanged || seedChanged || firstLoginChanged) {
       prevConvIdRef.current = conversation?.id;
       prevUserIdRef.current = user?.id;
       prevUserNameRef.current = user?.name;
       prevGreetingSeedRef.current = greetingSeed;
+      prevFirstLoginRef.current = isFirstLoginWelcome;
+
+      if (conversation?.id && isFirstLoginWelcome) {
+        onConsumeFirstLoginWelcome?.();
+      }
 
       if (!conversation || !conversation.messages || conversation.messages.length === 0) {
         setGreeting(getPersonalizedGreeting(user));
         setGreetingAnimKey((k) => k + 1);
       }
     }
-  }, [conversation?.id, user?.id, user?.name, greetingSeed]);
+  }, [conversation?.id, user?.id, user?.name, greetingSeed, isFirstLoginWelcome, onConsumeFirstLoginWelcome]);
 
   const handleNewConversationClick = () => {
+    onConsumeFirstLoginWelcome?.();
     setGreeting(getPersonalizedGreeting(user));
     setGreetingAnimKey((k) => k + 1);
     sharedNexarionEmotionStore.dispatch({ type: "NEW_CONVERSATION_OPENED" });
@@ -983,6 +995,7 @@ export const AIConversationWorkspace: React.FC<AIConversationWorkspaceProps> = R
     if (setWaveState) {
       setWaveState("receiving");
     }
+    onConsumeFirstLoginWelcome?.();
     sharedNexarionEmotionStore.dispatch({ type: "USER_SENT", text });
 
     try {
@@ -1191,7 +1204,10 @@ export const AIConversationWorkspace: React.FC<AIConversationWorkspaceProps> = R
               </div>
             </div>
           </div>
-        ) : messages.length === 0 && !isSending ? (
+        ) : messages.length === 0 && !isSending ? (() => {
+          const firstLoginGreeting = isFirstLoginWelcome ? getFirstLoginGreeting(user) : null;
+          const activeGreeting = firstLoginGreeting ?? greeting;
+          return (
           <div className="flex-1 min-h-0 overflow-y-auto overscroll-y-contain flex flex-col items-center justify-center text-center max-w-xl mx-auto py-3 sm:py-6 px-3.5 sm:px-4 animate-fade-in w-full select-none">
             <div
               data-testid="welcome-brand-logo"
@@ -1207,13 +1223,27 @@ export const AIConversationWorkspace: React.FC<AIConversationWorkspaceProps> = R
               key={`greeting-h-${greetingAnimKey}`}
               className="text-xl sm:text-2xl md:text-3xl font-semibold text-white tracking-tight leading-tight sm:leading-snug mb-1.5 sm:mb-2.5 max-w-lg break-words text-balance animate-greeting-heading"
             >
-              {greeting.heading}
+              {firstLoginGreeting ? (
+                <span
+                  data-testid="first-login-welcome-heading"
+                  className="inline-flex flex-wrap items-center justify-center gap-x-2 animate-first-login-welcome"
+                >
+                  <span>Welcome</span>
+                  {firstLoginGreeting.userName && (
+                    <span className="animate-first-login-name text-white">
+                      {firstLoginGreeting.userName}
+                    </span>
+                  )}
+                </span>
+              ) : (
+                activeGreeting.heading
+              )}
             </h2>
             <p
               key={`greeting-s-${greetingAnimKey}`}
               className="text-xs sm:text-sm text-neutral-400 mb-3.5 sm:mb-6 max-w-md leading-relaxed break-words animate-greeting-subtitle"
             >
-              {greeting.subtitle}
+              {activeGreeting.subtitle}
             </p>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 sm:gap-3 w-full animate-greeting-cards">
@@ -1270,7 +1300,8 @@ export const AIConversationWorkspace: React.FC<AIConversationWorkspaceProps> = R
               </button>
             </div>
           </div>
-        ) : (
+          );
+        })() : (
           <div
             ref={scrollContainerRef}
             onScroll={handleScroll}
