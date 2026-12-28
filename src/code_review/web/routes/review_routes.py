@@ -10,10 +10,13 @@ from code_review.agents.registry import get_persisted_enabled_agent_ids
 from code_review.config import get_settings
 from code_review.db.database import get_db
 from code_review.db.models import AgentConfigRecord, FindingRecord, ReviewRecord, UserRecord
+from code_review.finding_verifier import enrich_findings_with_verification
 from code_review.orchestrator import ReviewOrchestrator
 from code_review.web.auth import get_current_user_optional
 from code_review.web.schemas import (
     FindingResponse,
+    FindingVerificationSummary,
+    FindingVerificationUpdateRequest,
     ReviewCreateRequest,
     ReviewDetailResponse,
     ReviewSummaryResponse,
@@ -21,6 +24,32 @@ from code_review.web.schemas import (
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/reviews", tags=["Reviews"])
+
+
+def _build_review_detail_response(
+    review: ReviewRecord,
+    findings: list[FindingRecord],
+) -> ReviewDetailResponse:
+    enriched_findings, summary = enrich_findings_with_verification(
+        review.diff_content,
+        findings,
+    )
+    return ReviewDetailResponse(
+        id=review.id,
+        repository_name=review.repository_name,
+        pr_identifier=review.pr_identifier,
+        title=review.title,
+        provider="llm" if str(review.provider).lower() in ("nvidia", "llm") else review.provider,
+        model_name=review.model_name,
+        agents_used=review.agents_used,
+        finding_count=review.finding_count,
+        has_critical=review.has_critical,
+        duration_seconds=review.duration_seconds,
+        created_at=review.created_at,
+        diff_content=review.diff_content,
+        findings=[FindingResponse.model_validate(item) for item in enriched_findings],
+        verification_summary=FindingVerificationSummary.model_validate(summary),
+    )
 
 
 @router.post("", response_model=ReviewDetailResponse)
@@ -120,21 +149,7 @@ def create_review(
     db.commit()
     db.refresh(review)
 
-    return ReviewDetailResponse(
-        id=review.id,
-        repository_name=review.repository_name,
-        pr_identifier=review.pr_identifier,
-        title=review.title,
-        provider="llm" if str(review.provider).lower() in ("nvidia", "llm") else review.provider,
-        model_name=review.model_name,
-        agents_used=review.agents_used,
-        finding_count=review.finding_count,
-        has_critical=review.has_critical,
-        duration_seconds=review.duration_seconds,
-        created_at=review.created_at,
-        diff_content=review.diff_content,
-        findings=[FindingResponse.model_validate(f) for f in created_findings],
-    )
+    return _build_review_detail_response(review, created_findings)
 
 
 @router.get("", response_model=list[ReviewSummaryResponse])
@@ -212,21 +227,48 @@ def get_review(
             detail=f"Review '{review_id}' not found.",
         )
 
-    return ReviewDetailResponse(
-        id=review.id,
-        repository_name=review.repository_name,
-        pr_identifier=review.pr_identifier,
-        title=review.title,
-        provider="llm" if str(review.provider).lower() in ("nvidia", "llm") else review.provider,
-        model_name=review.model_name,
-        agents_used=review.agents_used,
-        finding_count=review.finding_count,
-        has_critical=review.has_critical,
-        duration_seconds=review.duration_seconds,
-        created_at=review.created_at,
-        diff_content=review.diff_content,
-        findings=[FindingResponse.model_validate(f) for f in review.findings],
+    return _build_review_detail_response(review, list(review.findings))
+
+
+@router.patch(
+    "/{review_id}/findings/{finding_id}",
+    response_model=ReviewDetailResponse,
+)
+def update_finding_verification(
+    review_id: str,
+    finding_id: str,
+    payload: FindingVerificationUpdateRequest,
+    db: Session = Depends(get_db),
+    user: UserRecord | None = Depends(get_current_user_optional),
+) -> ReviewDetailResponse:
+    query = (
+        db.query(ReviewRecord)
+        .options(joinedload(ReviewRecord.findings))
+        .filter(ReviewRecord.id == review_id)
     )
+    if user:
+        query = query.filter(ReviewRecord.user_id == user.id)
+    else:
+        query = query.filter(ReviewRecord.user_id.is_(None))
+
+    review = query.first()
+    if not review:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Review '{review_id}' not found.",
+        )
+
+    target = next((f for f in review.findings if f.id == finding_id), None)
+    if not target:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Finding '{finding_id}' not found in review '{review_id}'.",
+        )
+
+    target.verification_status = payload.verification_status
+    db.commit()
+    db.refresh(target)
+    return _build_review_detail_response(review, list(review.findings))
 
 
 @router.delete("/{review_id}", status_code=status.HTTP_204_NO_CONTENT)

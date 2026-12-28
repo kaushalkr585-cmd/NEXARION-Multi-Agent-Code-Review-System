@@ -57,8 +57,13 @@ from code_review.web.auth import (
     get_current_user,
     get_current_user_optional,
 )
+from code_review.finding_verifier import enrich_findings_with_verification
 from code_review.web.crypto import encrypt_secret
-from code_review.web.schemas import FindingResponse, ReviewDetailResponse
+from code_review.web.schemas import (
+    FindingResponse,
+    FindingVerificationSummary,
+    ReviewDetailResponse,
+)
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/github", tags=["GitHub Integration"])
@@ -1154,6 +1159,10 @@ def _run_user_pr_review_job(
         db.commit()
         db.refresh(review)
 
+        enriched_findings, verification_summary = enrich_findings_with_verification(
+            review.diff_content,
+            created_findings,
+        )
         response = ReviewDetailResponse(
             id=review.id,
             repository_name=review.repository_name,
@@ -1167,7 +1176,10 @@ def _run_user_pr_review_job(
             duration_seconds=review.duration_seconds,
             created_at=review.created_at,
             diff_content=review.diff_content,
-            findings=[FindingResponse.model_validate(item) for item in created_findings],
+            findings=[FindingResponse.model_validate(item) for item in enriched_findings],
+            verification_summary=FindingVerificationSummary.model_validate(
+                verification_summary
+            ),
         )
 
         if post_to_github:

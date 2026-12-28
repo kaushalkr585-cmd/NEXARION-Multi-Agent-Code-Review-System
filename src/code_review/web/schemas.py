@@ -118,6 +118,32 @@ class FindingResponse(BaseModel):
     suggested_fix: str | None = None
     rule_id: str | None = None
     evidence: str | None = None
+    verification_status: str = "unreviewed"
+    source_type: str = "llm"
+    diff_status: str = "unknown"
+    is_possible_duplicate: bool = False
+    duplicate_of_id: str | None = None
+    consensus_agents: list[str] = Field(default_factory=list)
+    code_snippet: str | None = None
+    grounding_reasons: list[str] = Field(default_factory=list)
+
+
+class FindingVerificationSummary(BaseModel):
+    total_findings: int = 0
+    confirmed_true_count: int = 0
+    false_positive_count: int = 0
+    duplicate_count: int = 0
+    unreviewed_count: int = 0
+    grounded_unique_count: int = 0
+    possible_duplicate_count: int = 0
+    off_diff_count: int = 0
+    precision: float | None = None
+
+
+class FindingVerificationUpdateRequest(BaseModel):
+    verification_status: Literal[
+        "unreviewed", "true_positive", "false_positive", "duplicate"
+    ]
 
 
 class ReviewSummaryResponse(BaseModel):
@@ -139,6 +165,9 @@ class ReviewSummaryResponse(BaseModel):
 class ReviewDetailResponse(ReviewSummaryResponse):
     diff_content: str
     findings: list[FindingResponse]
+    verification_summary: FindingVerificationSummary = Field(
+        default_factory=FindingVerificationSummary
+    )
 
 
 class OverviewMetricsResponse(BaseModel):

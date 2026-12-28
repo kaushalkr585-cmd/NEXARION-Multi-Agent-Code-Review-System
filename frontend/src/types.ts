@@ -218,6 +218,31 @@ export interface ConversationSearchResult {
   is_archived?: boolean;
 }
 
+export type FindingVerificationStatus =
+  | "unreviewed"
+  | "true_positive"
+  | "false_positive"
+  | "duplicate";
+
+export type FindingDiffStatus =
+  | "in_diff_added"
+  | "in_diff_context"
+  | "near_diff"
+  | "off_diff"
+  | "unknown";
+
+export interface FindingVerificationSummary {
+  total_findings: number;
+  confirmed_true_count: number;
+  false_positive_count: number;
+  duplicate_count: number;
+  unreviewed_count: number;
+  grounded_unique_count: number;
+  possible_duplicate_count: number;
+  off_diff_count: number;
+  precision?: number | null;
+}
+
 export interface Finding {
   id: string;
   agent: string;
@@ -231,6 +256,14 @@ export interface Finding {
   suggested_fix?: string | null;
   rule_id?: string | null;
   evidence?: string | null;
+  verification_status?: FindingVerificationStatus;
+  source_type?: "static_rule" | "llm" | string;
+  diff_status?: FindingDiffStatus | string;
+  is_possible_duplicate?: boolean;
+  duplicate_of_id?: string | null;
+  consensus_agents?: string[];
+  code_snippet?: string | null;
+  grounding_reasons?: string[];
 }
 
 export interface Review {
@@ -247,6 +280,7 @@ export interface Review {
   created_at: string;
   diff_content?: string;
   findings?: Finding[];
+  verification_summary?: FindingVerificationSummary;
 }
 
 export interface ReviewJobStatus {

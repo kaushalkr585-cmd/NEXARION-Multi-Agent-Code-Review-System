@@ -326,6 +326,15 @@ def init_database(max_retries: int = 3, retry_delay: float = 2.0) -> None:
                     "ON feedback_reports (email_notification_status)"
                 )
             )
+        if "findings" in table_names:
+            finding_cols = {c["name"] for c in inspector.get_columns("findings")}
+            if "verification_status" not in finding_cols:
+                conn.execute(
+                    text(
+                        "ALTER TABLE findings ADD COLUMN verification_status "
+                        "VARCHAR(32) NOT NULL DEFAULT 'unreviewed'"
+                    )
+                )
         if "github_access_audit_logs" in table_names:
             conn.execute(
                 text(

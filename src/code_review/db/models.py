@@ -144,6 +144,9 @@ class FindingRecord(Base):
     suggested_fix: Mapped[str | None] = mapped_column(Text, nullable=True)
     rule_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
     evidence: Mapped[str | None] = mapped_column(Text, nullable=True)
+    verification_status: Mapped[str] = mapped_column(
+        String(32), default="unreviewed", server_default="unreviewed", nullable=False
+    )
 
     review: Mapped[ReviewRecord] = relationship("ReviewRecord", back_populates="findings")
 

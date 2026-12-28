@@ -1215,6 +1215,17 @@ export const reviewApi = {
     return request<Review>(`/api/reviews/${id}`);
   },
 
+  async updateFindingVerification(
+    reviewId: string,
+    findingId: string,
+    verification_status: "unreviewed" | "true_positive" | "false_positive" | "duplicate"
+  ): Promise<Review> {
+    return request<Review>(`/api/reviews/${reviewId}/findings/${findingId}`, {
+      method: "PATCH",
+      body: JSON.stringify({ verification_status }),
+    });
+  },
+
   async createReview(payload: {
     diff_text: string;
     title?: string;

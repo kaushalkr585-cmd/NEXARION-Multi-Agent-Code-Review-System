@@ -208,6 +208,7 @@ export const App: React.FC = () => {
   const [selectedReview, setSelectedReview] = useState<Review | null>(null);
   const [isDetailOpen, setIsDetailOpen] = useState(false);
   const [isReviewDetailLoading, setIsReviewDetailLoading] = useState(false);
+  const [reviewDetailError, setReviewDetailError] = useState<string | null>(null);
   const reviewDetailRequestRef = useRef(0);
   const [isAuthOpen, setIsAuthOpen] = useState(false);
   const [authNotice, setAuthNotice] = useState<string | null>(null);
@@ -2558,21 +2559,55 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleOpenReviewDetail = async (review: Review) => {
+  const handleOpenReviewDetail = async (review: Review, forceRefresh = false) => {
     const requestId = ++reviewDetailRequestRef.current;
     setSelectedReview(review);
     setIsDetailOpen(true);
-    const hasDetails = review.diff_content !== undefined && review.findings !== undefined;
+    setReviewDetailError(null);
+    const hasDetails =
+      !forceRefresh && review.diff_content !== undefined && review.findings !== undefined;
     setIsReviewDetailLoading(!hasDetails);
     if (hasDetails) return;
     try {
       const full = await reviewApi.get(review.id);
-      if (reviewDetailRequestRef.current === requestId) setSelectedReview(full);
-    } catch {
-      // Keep the summary visible if the detail request fails.
+      if (reviewDetailRequestRef.current === requestId) {
+        setSelectedReview(full);
+        setReviewDetailError(null);
+      }
+    } catch (err) {
+      if (reviewDetailRequestRef.current === requestId) {
+        setReviewDetailError(
+          err instanceof Error
+            ? `Could not load review details: ${err.message}`
+            : "Could not load diff and agent findings. Please try again."
+        );
+      }
     } finally {
       if (reviewDetailRequestRef.current === requestId) setIsReviewDetailLoading(false);
     }
+  };
+
+  const handleUpdateFindingVerification = async (
+    reviewId: string,
+    findingId: string,
+    status: "unreviewed" | "true_positive" | "false_positive" | "duplicate"
+  ) => {
+    const updated = await reviewApi.updateFindingVerification(
+      reviewId,
+      findingId,
+      status
+    );
+    setSelectedReview((prev) => (prev && prev.id === reviewId ? updated : prev));
+    setReviews((prev) =>
+      prev.map((item) =>
+        item.id === reviewId
+          ? {
+              ...item,
+              verification_summary: updated.verification_summary,
+            }
+          : item
+      )
+    );
   };
 
   const handleReviewCreated = (review: Review) => {
@@ -2581,6 +2616,7 @@ export const App: React.FC = () => {
     setSelectedReview(review);
     setIsDetailOpen(true);
     setIsReviewDetailLoading(false);
+    setReviewDetailError(null);
     const findings = review.findings || [];
     if (findings.some((f) => f.severity === "CRITICAL")) {
       sharedNexarionEmotionStore.dispatch({ type: "CRITICAL_FINDINGS_DETECTED" });
@@ -3244,7 +3280,15 @@ export const App: React.FC = () => {
         review={selectedReview}
         isOpen={isDetailOpen}
         isLoadingDetails={isReviewDetailLoading}
-        onClose={() => setIsDetailOpen(false)}
+        detailError={reviewDetailError}
+        onRetryLoadDetails={() => {
+          if (selectedReview) void handleOpenReviewDetail(selectedReview, true);
+        }}
+        onUpdateFindingStatus={handleUpdateFindingVerification}
+        onClose={() => {
+          setIsDetailOpen(false);
+          setReviewDetailError(null);
+        }}
       />
 
       <AuthModal
