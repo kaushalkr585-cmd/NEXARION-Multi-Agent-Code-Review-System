@@ -8,7 +8,10 @@ import { CloseIcon, SecurityIcon } from "../icons/Icons";
 import {
   computeVerificationSummary,
   formatPrecisionPercent,
+  getAiVerdict,
+  getAiVerdictLabel,
   getDiffStatusLabel,
+  getSignalHeadline,
   getVerificationStatus,
   groupFindingsForOverview,
   matchesReviewFilter,
@@ -26,6 +29,7 @@ interface ReviewDetailModalProps {
     findingId: string,
     status: FindingVerificationStatus
   ) => Promise<void>;
+  onRunHybridVerification?: (reviewId: string) => Promise<void>;
   onClose: () => void;
 }
 
@@ -36,6 +40,18 @@ const DIFF_BADGE_CLASSES: Record<"emerald" | "sky" | "amber" | "neutral", string
   neutral: "bg-white/5 text-neutral-400 border border-white/10",
 };
 
+const AI_VERDICT_BADGE_CLASSES: Record<"emerald" | "amber" | "rose", string> = {
+  emerald: "bg-sky-500/15 text-sky-200 border border-sky-500/35",
+  amber: "bg-amber-500/15 text-amber-200 border border-amber-500/35",
+  rose: "bg-rose-500/15 text-rose-200 border border-rose-500/35",
+};
+
+const HEADLINE_VALUE_CLASSES: Record<"emerald" | "sky" | "neutral", string> = {
+  emerald: "text-emerald-300 font-semibold text-sm",
+  sky: "text-sky-300 font-semibold text-sm",
+  neutral: "text-white font-semibold text-sm",
+};
+
 export const ReviewDetailModal: React.FC<ReviewDetailModalProps> = ({
   review,
   isOpen,
@@ -43,16 +59,19 @@ export const ReviewDetailModal: React.FC<ReviewDetailModalProps> = ({
   detailError = null,
   onRetryLoadDetails,
   onUpdateFindingStatus,
+  onRunHybridVerification,
   onClose,
 }) => {
   const [activeFilter, setActiveFilter] = useState<ReviewFindingFilter>("ALL");
   const [updatingFindingId, setUpdatingFindingId] = useState<string | null>(null);
+  const [isVerifying, setIsVerifying] = useState(false);
   const [triageError, setTriageError] = useState<string | null>(null);
 
   useEffect(() => {
     setActiveFilter("ALL");
     setTriageError(null);
     setUpdatingFindingId(null);
+    setIsVerifying(false);
   }, [review?.id]);
 
   const findings: Finding[] = review?.findings || [];
@@ -61,6 +80,7 @@ export const ReviewDetailModal: React.FC<ReviewDetailModalProps> = ({
     [findings, review?.verification_summary]
   );
   const precisionLabel = formatPrecisionPercent(summary.precision);
+  const headline = useMemo(() => getSignalHeadline(summary), [summary]);
 
   const grouped = useMemo(() => groupFindingsForOverview(findings), [findings]);
   const filteredFindings = useMemo(
@@ -69,6 +89,12 @@ export const ReviewDetailModal: React.FC<ReviewDetailModalProps> = ({
   );
 
   if (!isOpen || !review) return null;
+
+  const hasAiVerification = (summary.ai_verified_count || 0) > 0;
+  const likelyRealCount = summary.likely_real_count || 0;
+  const needsCheckCount = summary.needs_check_count || 0;
+  const likelyFalseCount = summary.likely_false_count || 0;
+  const combinedFalseCount = summary.false_positive_count + likelyFalseCount;
 
   const handleToggleStatus = async (
     finding: Finding,
@@ -93,6 +119,23 @@ export const ReviewDetailModal: React.FC<ReviewDetailModalProps> = ({
     }
   };
 
+  const handleRunVerify = async () => {
+    if (!onRunHybridVerification || isVerifying || findings.length === 0) return;
+    setIsVerifying(true);
+    setTriageError(null);
+    try {
+      await onRunHybridVerification(review.id);
+    } catch (err) {
+      setTriageError(
+        err instanceof Error
+          ? err.message
+          : "Hybrid verification pass failed. Please try again."
+      );
+    } finally {
+      setIsVerifying(false);
+    }
+  };
+
   const filterOptions: Array<{
     key: ReviewFindingFilter;
     label: string;
@@ -100,16 +143,35 @@ export const ReviewDetailModal: React.FC<ReviewDetailModalProps> = ({
   }> = [
     { key: "ALL", label: "ALL", count: findings.length || undefined },
     { key: "TRUE", label: "TRUE", count: summary.confirmed_true_count },
+    ...(hasAiVerification
+      ? [
+          {
+            key: "LIKELY_REAL" as ReviewFindingFilter,
+            label: "LIKELY REAL",
+            count: summary.confirmed_true_count + likelyRealCount,
+          },
+          {
+            key: "NEEDS_CHECK" as ReviewFindingFilter,
+            label: "NEEDS CHECK",
+            count: needsCheckCount,
+          },
+        ]
+      : []),
     { key: "GROUNDED", label: "GROUNDED", count: summary.grounded_unique_count },
     { key: "CRITICAL", label: "CRITICAL" },
     { key: "SECURITY", label: "SECURITY" },
     { key: "QUALITY", label: "QUALITY" },
     { key: "DUPLICATES", label: "DUPLICATES", count: summary.possible_duplicate_count },
-    { key: "FALSE_POSITIVE", label: "FALSE", count: summary.false_positive_count },
+    { key: "FALSE_POSITIVE", label: "FALSE", count: combinedFalseCount },
   ];
 
-  const renderFindingCard = (finding: Finding, accent?: "emerald" | "muted") => {
+  const renderFindingCard = (
+    finding: Finding,
+    accent?: "emerald" | "sky" | "muted"
+  ) => {
     const status = getVerificationStatus(finding);
+    const aiVerdict = getAiVerdict(finding);
+    const aiBadge = getAiVerdictLabel(aiVerdict, finding.ai_confidence);
     const diffBadge = getDiffStatusLabel(finding.diff_status);
     const consensusCount = finding.consensus_agents?.length || 0;
     const isBusy = updatingFindingId === finding.id;
@@ -117,9 +179,18 @@ export const ReviewDetailModal: React.FC<ReviewDetailModalProps> = ({
     const cardSurface =
       accent === "emerald" || status === "true_positive"
         ? "bg-emerald-500/[0.05] border-emerald-500/30 hover:border-emerald-400/50"
-        : accent === "muted" || status === "false_positive" || status === "duplicate"
+        : accent === "sky" ||
+          (status === "unreviewed" && aiVerdict === "likely_real")
+        ? "bg-sky-500/[0.04] border-sky-500/25 hover:border-sky-400/45"
+        : accent === "muted" ||
+          status === "false_positive" ||
+          status === "duplicate" ||
+          (status === "unreviewed" && aiVerdict === "likely_false_positive")
         ? "bg-white/[0.02] border-white/10 opacity-85 hover:opacity-100 hover:border-white/20"
         : "bg-white/[0.03] border-white/10 hover:border-white/20";
+
+    const isDeterministicCheck =
+      finding.ai_verifier_model === "deterministic-manifest-check";
 
     return (
       <div
@@ -166,6 +237,13 @@ export const ReviewDetailModal: React.FC<ReviewDetailModalProps> = ({
               Marked Duplicate
             </span>
           )}
+          {aiBadge && status === "unreviewed" && !finding.is_possible_duplicate && (
+            <span
+              className={`px-2 py-0.5 rounded-full font-semibold ${AI_VERDICT_BADGE_CLASSES[aiBadge.tone]}`}
+            >
+              {aiBadge.label}
+            </span>
+          )}
           {diffBadge && (
             <span className={`px-2 py-0.5 rounded-full ${DIFF_BADGE_CLASSES[diffBadge.tone]}`}>
               {diffBadge.label}
@@ -191,6 +269,15 @@ export const ReviewDetailModal: React.FC<ReviewDetailModalProps> = ({
           {finding.description}
         </div>
 
+        {finding.ai_reason && !finding.is_possible_duplicate && (
+          <div className="rounded-lg bg-white/[0.03] border border-white/10 px-3 py-2 text-[11px] leading-relaxed text-neutral-200 font-sans">
+            <span className="font-mono text-[10px] uppercase tracking-wider text-neutral-400 mr-2">
+              {isDeterministicCheck ? "Cross-File Check:" : "Verifier:"}
+            </span>
+            {finding.ai_reason}
+          </div>
+        )}
+
         {finding.code_snippet && (
           <pre className="overflow-x-auto rounded-lg bg-black/70 border border-white/10 px-3 py-2 text-[11px] leading-relaxed font-mono text-neutral-300">
             {finding.code_snippet}
@@ -210,7 +297,7 @@ export const ReviewDetailModal: React.FC<ReviewDetailModalProps> = ({
           <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-white/[0.06]">
             <span className="text-[10px] font-mono text-neutral-500">
               {status === "unreviewed"
-                ? "Verify against the diff:"
+                ? "Manual ground truth:"
                 : "Click active label to reset"}
             </span>
             <div className="flex flex-wrap items-center gap-1.5">
@@ -300,16 +387,14 @@ export const ReviewDetailModal: React.FC<ReviewDetailModalProps> = ({
             <span className="text-white font-semibold text-sm">{review.finding_count}</span>
           </div>
           <div>
-            <span className="text-neutral-500 block">True Findings</span>
+            <span className="text-neutral-500 block">{headline.label}</span>
             <div className="flex items-baseline gap-1.5">
-              <span className="text-emerald-300 font-semibold text-sm">
-                {isLoadingDetails ? "—" : summary.confirmed_true_count}
+              <span className={HEADLINE_VALUE_CLASSES[headline.tone]}>
+                {isLoadingDetails ? "—" : headline.value}
               </span>
               {!isLoadingDetails && (
                 <span className="text-[10px] text-neutral-400 truncate">
-                  {precisionLabel
-                    ? `${precisionLabel} prec.`
-                    : `${summary.grounded_unique_count} grounded`}
+                  {headline.subtext}
                 </span>
               )}
             </div>
@@ -348,6 +433,8 @@ export const ReviewDetailModal: React.FC<ReviewDetailModalProps> = ({
                     ? "bg-red-500/20 text-red-200 font-semibold border border-red-500/30"
                     : opt.key === "TRUE"
                     ? "bg-emerald-500/20 text-emerald-200 font-semibold border border-emerald-500/35"
+                    : opt.key === "LIKELY_REAL"
+                    ? "bg-sky-500/20 text-sky-200 font-semibold border border-sky-500/35"
                     : "bg-white/20 text-white font-semibold"
                   : "text-neutral-400 hover:text-white hover:bg-white/5"
               }`}
@@ -412,48 +499,99 @@ export const ReviewDetailModal: React.FC<ReviewDetailModalProps> = ({
                   <span className="px-2 py-0.5 rounded-full text-[10px] font-mono bg-emerald-500/15 text-emerald-200 border border-emerald-500/30">
                     {summary.confirmed_true_count} confirmed
                   </span>
+                  {hasAiVerification && (
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-mono bg-sky-500/15 text-sky-200 border border-sky-500/30">
+                      {likelyRealCount} likely real
+                    </span>
+                  )}
+                  {hasAiVerification && needsCheckCount > 0 && (
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-mono bg-amber-500/15 text-amber-200 border border-amber-500/30">
+                      {needsCheckCount} needs check
+                    </span>
+                  )}
+                  {hasAiVerification && likelyFalseCount > 0 && (
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-mono bg-rose-500/15 text-rose-200 border border-rose-500/30">
+                      {likelyFalseCount} likely false
+                    </span>
+                  )}
                   {precisionLabel && (
                     <span className="px-2 py-0.5 rounded-full text-[10px] font-mono bg-white/10 text-white border border-white/15">
                       {precisionLabel} precision
                     </span>
                   )}
                 </div>
-                {summary.confirmed_true_count === 0 && summary.grounded_unique_count > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => setActiveFilter("GROUNDED")}
-                    className="px-2.5 py-1 rounded-md text-[11px] font-mono bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-100 border border-emerald-500/30 transition-colors cursor-pointer"
-                  >
-                    Review grounded ({summary.grounded_unique_count})
-                  </button>
-                )}
+
+                <div className="flex flex-wrap items-center gap-2">
+                  {onRunHybridVerification && (
+                    <button
+                      type="button"
+                      data-testid="verify-findings-button"
+                      disabled={isVerifying}
+                      onClick={handleRunVerify}
+                      className="inline-flex items-center gap-1.5 px-3 py-1 rounded-md text-[11px] font-mono bg-white text-black hover:bg-neutral-200 disabled:opacity-60 transition-colors cursor-pointer font-medium"
+                    >
+                      {isVerifying && (
+                        <span className="w-3 h-3 border-2 border-black/25 border-t-black rounded-full animate-spin" />
+                      )}
+                      {isVerifying
+                        ? "Verifying..."
+                        : hasAiVerification
+                        ? "Re-verify Findings"
+                        : "Verify Findings"}
+                    </button>
+                  )}
+                  {summary.confirmed_true_count === 0 &&
+                    !hasAiVerification &&
+                    summary.grounded_unique_count > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setActiveFilter("GROUNDED")}
+                        className="px-2.5 py-1 rounded-md text-[11px] font-mono bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-100 border border-emerald-500/30 transition-colors cursor-pointer"
+                      >
+                        Review grounded ({summary.grounded_unique_count})
+                      </button>
+                    )}
+                </div>
               </div>
 
-              {grouped.confirmedTrue.length > 0 ? (
+              {grouped.confirmedTrue.length > 0 || grouped.likelyReal.length > 0 ? (
                 <div className="space-y-3">
                   {grouped.confirmedTrue.map((finding) =>
                     renderFindingCard(finding, "emerald")
                   )}
+                  {grouped.likelyReal.length > 0 && (
+                    <div className="space-y-2.5 pt-1">
+                      {grouped.confirmedTrue.length > 0 && (
+                        <div className="text-[11px] font-mono text-sky-300/90">
+                          Hybrid Critic — Likely Real ({grouped.likelyReal.length})
+                        </div>
+                      )}
+                      {grouped.likelyReal.map((finding) =>
+                        renderFindingCard(finding, "sky")
+                      )}
+                    </div>
+                  )}
                 </div>
               ) : (
-                <div className="space-y-2">
-                  <p className="text-xs text-neutral-300 leading-relaxed">
-                    0 of {summary.total_findings} findings manually confirmed as real bugs yet.
-                    Deterministic diff checks flagged{" "}
-                    <span className="text-white font-medium">
-                      {summary.grounded_unique_count} unique diff-grounded
-                    </span>
-                    ,{" "}
-                    <span className="text-amber-300 font-medium">
-                      {summary.possible_duplicate_count} possible duplicate
-                    </span>
-                    , and{" "}
-                    <span className="text-neutral-300 font-medium">
-                      {summary.off_diff_count} off-diff
-                    </span>{" "}
-                    findings. Verify cards below with <span className="text-emerald-300">True Finding</span> to populate this section.
-                  </p>
-                </div>
+                <p className="text-xs text-neutral-300 leading-relaxed">
+                  Deterministic checks found{" "}
+                  <span className="text-white font-medium">
+                    {summary.grounded_unique_count} unique diff-grounded
+                  </span>
+                  ,{" "}
+                  <span className="text-amber-300 font-medium">
+                    {summary.possible_duplicate_count} possible duplicate
+                  </span>
+                  , and{" "}
+                  <span className="text-neutral-300 font-medium">
+                    {summary.off_diff_count} off-diff
+                  </span>{" "}
+                  findings. Click <span className="text-white font-medium">Verify Findings</span>{" "}
+                  to run a batched critic pass (labels:{" "}
+                  <span className="text-sky-300">Likely Real</span> /{" "}
+                  <span className="text-amber-300">Needs Check</span> /{" "}
+                  <span className="text-rose-300">Likely False</span>), or manually confirm cards below.
+                </p>
               )}
             </section>
           )}
@@ -470,9 +608,13 @@ export const ReviewDetailModal: React.FC<ReviewDetailModalProps> = ({
                 {grouped.remainingUnreviewed.length > 0 && (
                   <section className="space-y-3">
                     <div className="flex items-center justify-between text-xs font-mono text-neutral-400">
-                      <span>Unreviewed Findings ({grouped.remainingUnreviewed.length})</span>
+                      <span>
+                        {hasAiVerification
+                          ? `Needs Manual Check (${grouped.remainingUnreviewed.length})`
+                          : `Unreviewed Findings (${grouped.remainingUnreviewed.length})`}
+                      </span>
                       <span className="text-[10px] text-neutral-500">
-                        Sorted by static rules, diff match & severity
+                        Sorted by verifier, static rules, diff match & severity
                       </span>
                     </div>
                     <div className="space-y-3">
@@ -492,13 +634,16 @@ export const ReviewDetailModal: React.FC<ReviewDetailModalProps> = ({
                   </section>
                 )}
 
-                {grouped.falsePositives.length > 0 && (
+                {(grouped.likelyFalse.length > 0 || grouped.falsePositives.length > 0) && (
                   <section className="space-y-3">
                     <div className="text-xs font-mono text-neutral-400">
-                      Dismissed — False Positives ({grouped.falsePositives.length})
+                      Likely & Confirmed False Positives (
+                      {grouped.likelyFalse.length + grouped.falsePositives.length})
                     </div>
                     <div className="space-y-3">
-                      {grouped.falsePositives.map((f) => renderFindingCard(f, "muted"))}
+                      {[...grouped.likelyFalse, ...grouped.falsePositives].map((f) =>
+                        renderFindingCard(f, "muted")
+                      )}
                     </div>
                   </section>
                 )}
@@ -507,7 +652,9 @@ export const ReviewDetailModal: React.FC<ReviewDetailModalProps> = ({
           ) : filteredFindings.length === 0 ? (
             <div className="py-12 text-center text-neutral-500 text-xs font-mono">
               {activeFilter === "TRUE"
-                ? "No findings have been marked as True Findings yet. Use True Finding on any card to verify it."
+                ? "No findings have been manually confirmed as True Findings yet. Use True Finding on any card to lock in ground truth."
+                : activeFilter === "LIKELY_REAL"
+                ? "No Likely Real findings yet. Run Verify Findings to execute the hybrid critic pass."
                 : "No findings match the selected filter."}
             </div>
           ) : (
@@ -515,7 +662,11 @@ export const ReviewDetailModal: React.FC<ReviewDetailModalProps> = ({
               {filteredFindings.map((f) =>
                 renderFindingCard(
                   f,
-                  activeFilter === "TRUE" ? "emerald" : undefined
+                  activeFilter === "TRUE"
+                    ? "emerald"
+                    : activeFilter === "LIKELY_REAL"
+                    ? "sky"
+                    : undefined
                 )
               )}
             </div>

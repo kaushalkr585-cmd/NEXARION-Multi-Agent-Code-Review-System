@@ -335,6 +335,42 @@ def init_database(max_retries: int = 3, retry_delay: float = 2.0) -> None:
                         "VARCHAR(32) NOT NULL DEFAULT 'unreviewed'"
                     )
                 )
+            if "ai_verdict" not in finding_cols:
+                conn.execute(
+                    text(
+                        "ALTER TABLE findings ADD COLUMN ai_verdict VARCHAR(32) DEFAULT NULL"
+                    )
+                )
+            if "ai_confidence" not in finding_cols:
+                conn.execute(
+                    text(
+                        "ALTER TABLE findings ADD COLUMN ai_confidence FLOAT DEFAULT NULL"
+                    )
+                )
+            if "ai_reason" not in finding_cols:
+                conn.execute(
+                    text(
+                        "ALTER TABLE findings ADD COLUMN ai_reason TEXT DEFAULT NULL"
+                    )
+                )
+            if "ai_verified_at" not in finding_cols:
+                ts_type = (
+                    "TIMESTAMP WITH TIME ZONE"
+                    if conn.dialect.name == "postgresql"
+                    else "DATETIME"
+                )
+                conn.execute(
+                    text(
+                        f"ALTER TABLE findings ADD COLUMN ai_verified_at {ts_type} DEFAULT NULL"
+                    )
+                )
+            if "ai_verifier_model" not in finding_cols:
+                conn.execute(
+                    text(
+                        "ALTER TABLE findings ADD COLUMN ai_verifier_model "
+                        "VARCHAR(120) DEFAULT NULL"
+                    )
+                )
         if "github_access_audit_logs" in table_names:
             conn.execute(
                 text(

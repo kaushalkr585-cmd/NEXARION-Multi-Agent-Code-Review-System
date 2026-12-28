@@ -231,6 +231,11 @@ export type FindingDiffStatus =
   | "off_diff"
   | "unknown";
 
+export type FindingAiVerdict =
+  | "likely_real"
+  | "needs_check"
+  | "likely_false_positive";
+
 export interface FindingVerificationSummary {
   total_findings: number;
   confirmed_true_count: number;
@@ -240,6 +245,10 @@ export interface FindingVerificationSummary {
   grounded_unique_count: number;
   possible_duplicate_count: number;
   off_diff_count: number;
+  ai_verified_count?: number;
+  likely_real_count?: number;
+  needs_check_count?: number;
+  likely_false_count?: number;
   precision?: number | null;
 }
 
@@ -264,6 +273,11 @@ export interface Finding {
   consensus_agents?: string[];
   code_snippet?: string | null;
   grounding_reasons?: string[];
+  ai_verdict?: FindingAiVerdict | string | null;
+  ai_confidence?: number | null;
+  ai_reason?: string | null;
+  ai_verified_at?: string | null;
+  ai_verifier_model?: string | null;
 }
 
 export interface Review {

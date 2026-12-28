@@ -1226,6 +1226,12 @@ export const reviewApi = {
     });
   },
 
+  async verifyFindings(reviewId: string): Promise<Review> {
+    return request<Review>(`/api/reviews/${reviewId}/verify`, {
+      method: "POST",
+    });
+  },
+
   async createReview(payload: {
     diff_text: string;
     title?: string;

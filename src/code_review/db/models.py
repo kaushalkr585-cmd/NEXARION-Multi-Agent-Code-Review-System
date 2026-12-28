@@ -147,6 +147,15 @@ class FindingRecord(Base):
     verification_status: Mapped[str] = mapped_column(
         String(32), default="unreviewed", server_default="unreviewed", nullable=False
     )
+    ai_verdict: Mapped[str | None] = mapped_column(String(32), nullable=True, default=None)
+    ai_confidence: Mapped[float | None] = mapped_column(Float, nullable=True, default=None)
+    ai_reason: Mapped[str | None] = mapped_column(Text, nullable=True, default=None)
+    ai_verified_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, default=None
+    )
+    ai_verifier_model: Mapped[str | None] = mapped_column(
+        String(120), nullable=True, default=None
+    )
 
     review: Mapped[ReviewRecord] = relationship("ReviewRecord", back_populates="findings")
 

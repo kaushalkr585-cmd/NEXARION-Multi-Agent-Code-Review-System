@@ -126,6 +126,11 @@ class FindingResponse(BaseModel):
     consensus_agents: list[str] = Field(default_factory=list)
     code_snippet: str | None = None
     grounding_reasons: list[str] = Field(default_factory=list)
+    ai_verdict: str | None = None
+    ai_confidence: float | None = None
+    ai_reason: str | None = None
+    ai_verified_at: datetime | None = None
+    ai_verifier_model: str | None = None
 
 
 class FindingVerificationSummary(BaseModel):
@@ -137,6 +142,10 @@ class FindingVerificationSummary(BaseModel):
     grounded_unique_count: int = 0
     possible_duplicate_count: int = 0
     off_diff_count: int = 0
+    ai_verified_count: int = 0
+    likely_real_count: int = 0
+    needs_check_count: int = 0
+    likely_false_count: int = 0
     precision: float | None = None
 
 

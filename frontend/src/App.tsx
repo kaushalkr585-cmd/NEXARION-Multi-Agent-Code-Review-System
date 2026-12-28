@@ -2610,6 +2610,21 @@ export const App: React.FC = () => {
     );
   };
 
+  const handleRunHybridVerification = async (reviewId: string) => {
+    const updated = await reviewApi.verifyFindings(reviewId);
+    setSelectedReview((prev) => (prev && prev.id === reviewId ? updated : prev));
+    setReviews((prev) =>
+      prev.map((item) =>
+        item.id === reviewId
+          ? {
+              ...item,
+              verification_summary: updated.verification_summary,
+            }
+          : item
+      )
+    );
+  };
+
   const handleReviewCreated = (review: Review) => {
     reviewDetailRequestRef.current += 1;
     setReviews((prev) => [review, ...prev]);
@@ -3285,6 +3300,7 @@ export const App: React.FC = () => {
           if (selectedReview) void handleOpenReviewDetail(selectedReview, true);
         }}
         onUpdateFindingStatus={handleUpdateFindingVerification}
+        onRunHybridVerification={handleRunHybridVerification}
         onClose={() => {
           setIsDetailOpen(false);
           setReviewDetailError(null);

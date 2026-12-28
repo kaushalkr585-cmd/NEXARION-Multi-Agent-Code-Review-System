@@ -10,7 +10,14 @@ from code_review.agents.registry import get_persisted_enabled_agent_ids
 from code_review.config import get_settings
 from code_review.db.database import get_db
 from code_review.db.models import AgentConfigRecord, FindingRecord, ReviewRecord, UserRecord
-from code_review.finding_verifier import enrich_findings_with_verification
+from code_review.finding_verifier import (
+    enrich_findings_with_verification,
+    run_hybrid_verification,
+)
+from code_review.llm.nemotron_client import (
+    NemotronClientError,
+    NemotronConnectionError,
+)
 from code_review.orchestrator import ReviewOrchestrator
 from code_review.web.auth import get_current_user_optional
 from code_review.web.schemas import (
@@ -269,6 +276,76 @@ def update_finding_verification(
     db.commit()
     db.refresh(target)
     return _build_review_detail_response(review, list(review.findings))
+
+
+@router.post(
+    "/{review_id}/verify",
+    response_model=ReviewDetailResponse,
+)
+def verify_review_findings(
+    review_id: str,
+    db: Session = Depends(get_db),
+    user: UserRecord | None = Depends(get_current_user_optional),
+) -> ReviewDetailResponse:
+    query = (
+        db.query(ReviewRecord)
+        .options(joinedload(ReviewRecord.findings))
+        .filter(ReviewRecord.id == review_id)
+    )
+    if user:
+        query = query.filter(ReviewRecord.user_id == user.id)
+    else:
+        query = query.filter(ReviewRecord.user_id.is_(None))
+
+    review = query.first()
+    if not review:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Review '{review_id}' not found.",
+        )
+
+    findings = list(review.findings)
+    if not findings:
+        return _build_review_detail_response(review, findings)
+
+    try:
+        updates = run_hybrid_verification(review.diff_content, findings)
+    except NemotronConnectionError as exc:
+        logger.warning("Hybrid verification unavailable for review=%s: %s", review_id, exc)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"Nemotron verifier is unavailable: {exc}",
+        ) from exc
+    except NemotronClientError as exc:
+        logger.warning("Hybrid verification failed for review=%s: %s", review_id, exc)
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Verification pass failed: {exc}",
+        ) from exc
+    except Exception as exc:
+        logger.exception("Unexpected error during hybrid verification for review=%s", review_id)
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Verification pass failed: {exc}",
+        ) from exc
+
+    if updates:
+        by_id = {f.id: f for f in findings}
+        for fid, fields in updates.items():
+            rec = by_id.get(fid)
+            if not rec:
+                continue
+            rec.ai_verdict = fields["ai_verdict"]
+            rec.ai_confidence = fields["ai_confidence"]
+            rec.ai_reason = fields["ai_reason"]
+            rec.ai_verified_at = fields["ai_verified_at"]
+            rec.ai_verifier_model = fields["ai_verifier_model"]
+        db.commit()
+        for f in findings:
+            if f.id in updates:
+                db.refresh(f)
+
+    return _build_review_detail_response(review, findings)
 
 
 @router.delete("/{review_id}", status_code=status.HTTP_204_NO_CONTENT)
