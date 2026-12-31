@@ -384,6 +384,10 @@ def init_database(max_retries: int = 3, retry_delay: float = 2.0) -> None:
                     "ON github_access_audit_logs (conversation_id, decision)"
                 )
             )
+    # The startup migration already inspected and updated both tracking columns.
+    # Avoid a second schema inspection on the first streamed chat after a restart.
+    if "messages" in table_names:
+        _MESSAGE_TRACKING_CHECKED_ENGINES.add(id(engine))
     logger.info("Database schema initialized successfully.")
 
 

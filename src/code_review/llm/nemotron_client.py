@@ -9,6 +9,7 @@ import time
 import urllib.error
 import urllib.request
 from collections.abc import AsyncIterator, Iterator
+from contextlib import AsyncExitStack
 from typing import Any
 
 import httpx
@@ -602,13 +603,15 @@ class NemotronClient:
         last_exc: Exception | None = None
 
         for idx, candidate_model in enumerate(candidates):
-            is_fallback = idx > 0
-            # Fast-fail ultra-550b stall at 12s when fallback is available
-            active_ttft = (
-                min(12.0, ttft_timeout)
-                if (idx == 0 and len(candidates) > 1 and "ultra-550b" in candidate_model)
-                else ttft_timeout
-            )
+            is_fallback = candidate_model != self.model
+            # For ordinary chat, try the next available model promptly. Give the
+            # last candidate the full configured budget, as it has no fallback.
+            has_next = idx + 1 < len(candidates)
+            active_ttft = ttft_timeout
+            if has_next and not enable_thinking:
+                active_ttft = min(5.0, ttft_timeout)
+            elif has_next and "ultra-550b" in candidate_model:
+                active_ttft = min(12.0, ttft_timeout)
             payload = self._build_chat_payload(
                 candidate_model,
                 messages,
@@ -623,26 +626,32 @@ class NemotronClient:
             )
             emitted_any = False
 
-            max_attempts = 2 if idx == 0 else 1
+            max_attempts = 2 if idx == 0 and (enable_thinking or not has_next) else 1
             for attempt in range(max_attempts):
                 try:
-                    async with client.stream(
-                        "POST",
-                        chat_url,
-                        json=payload,
-                        headers={
-                            "Authorization": f"Bearer {self.api_key}",
-                            "Content-Type": "application/json",
-                        },
-                        timeout=httpx.Timeout(
-                            connect=5.0,
-                            read=active_ttft if not emitted_any else idle_timeout,
-                            write=10.0,
-                            pool=5.0,
-                        ),
-                    ) as resp:
+                    # Start the first-token clock before connecting. HTTPX's read
+                    # timeout is per read and otherwise also limits the whole reply.
+                    stream_start = time.monotonic()
+                    async with AsyncExitStack() as stack:
+                        async with asyncio.timeout(active_ttft):
+                            resp = await stack.enter_async_context(
+                                client.stream(
+                                    "POST",
+                                    chat_url,
+                                    json=payload,
+                                    headers={
+                                        "Authorization": f"Bearer {self.api_key}",
+                                        "Content-Type": "application/json",
+                                    },
+                                    timeout=httpx.Timeout(
+                                        connect=5.0, read=idle_timeout, write=10.0, pool=5.0
+                                    ),
+                                )
+                            )
+                            if resp.status_code >= 400:
+                                await resp.aread()
                         if resp.status_code >= 400:
-                            err_body = (await resp.aread()).decode("utf-8", errors="replace")
+                            err_body = resp.content.decode("utf-8", errors="replace")
                             if _is_non_retryable_status(resp.status_code):
                                 raise NemotronResponseError(
                                     f"NVIDIA HTTP {resp.status_code}: {resp.reason_phrase} - {err_body}"
@@ -651,7 +660,7 @@ class NemotronClient:
                                 retries += 1
                                 await asyncio.sleep(0.25 + random.uniform(0.05, 0.2))
                                 continue
-                            if _is_model_fallback_status(resp.status_code) and idx + 1 < len(candidates):
+                            if (_is_model_fallback_status(resp.status_code) or resp.status_code == 500) and has_next:
                                 retries += 1
                                 _mark_model_unhealthy(candidate_model)
                                 last_exc = NemotronResponseError(
@@ -674,7 +683,6 @@ class NemotronClient:
                         }
 
                         line_iter = resp.aiter_lines().__aiter__()
-                        stream_start = time.monotonic()
                         while True:
                             if not emitted_any:
                                 remaining_ttft = active_ttft - (time.monotonic() - stream_start)
@@ -719,14 +727,17 @@ class NemotronClient:
                         return
                 except NemotronResponseError:
                     raise
-                except httpx.TimeoutException as exc:
+                except (httpx.TimeoutException, TimeoutError) as exc:
                     last_exc = NemotronTimeoutError(
                         f"Request to NVIDIA NIM timed out after {active_ttft}s"
                     )
                     if not emitted_any:
-                        if idx + 1 < len(candidates):
+                        if has_next:
                             retries += 1
-                            _mark_model_unhealthy(candidate_model)
+                            # Missing the shorter chat target doesn't make a model
+                            # unsuitable for reasoning or reviews on other requests.
+                            if enable_thinking or active_ttft >= ttft_timeout:
+                                _mark_model_unhealthy(candidate_model)
                             logger.warning(
                                 "Async model %s stalled/timed out at %.1fs before first token; falling back to next candidate.",
                                 candidate_model,

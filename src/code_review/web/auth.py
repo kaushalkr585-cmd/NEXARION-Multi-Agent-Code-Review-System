@@ -252,30 +252,26 @@ def _resolve_authenticated_user(
     if not payload or "sub" not in payload:
         return None
 
-    if payload.get("purpose"):
-        return None
-
     sub = str(payload["sub"])
     if _is_subject_revoked(db, sub, payload):
-        if reject_invalidated_session:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="This account has been deleted and the session is no longer valid.",
-                headers={"WWW-Authenticate": "Bearer"},
-            )
-        return None
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="This account has been deleted and the session is no longer valid.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
 
     jti = payload.get("jti")
     if jti:
         session_rec = db.query(UserSessionRecord).filter(UserSessionRecord.id == str(jti)).first()
         if session_rec and session_rec.is_revoked:
-            if reject_invalidated_session:
-                raise HTTPException(
-                    status_code=status.HTTP_401_UNAUTHORIZED,
-                    detail="Session has been revoked. Please sign in again.",
-                    headers={"WWW-Authenticate": "Bearer"},
-                )
-            return None
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Session has been revoked. Please sign in again.",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+
+    if payload.get("purpose"):
+        return None
 
     user = db.query(UserRecord).filter(UserRecord.id == sub).first()
     if not user:
@@ -313,27 +309,6 @@ def get_current_user_optional(
     auth: HTTPAuthorizationCredentials | None = Security(security_bearer),
     db: Session = Depends(get_db),
 ) -> UserRecord | None:
-    token = _extract_raw_token(request, auth)
-    if token:
-        payload = decode_access_token(token)
-        if payload and "sub" in payload:
-            if _is_subject_revoked(db, str(payload["sub"]), payload):
-                raise HTTPException(
-                    status_code=status.HTTP_401_UNAUTHORIZED,
-                    detail="This account has been deleted and the session is no longer valid.",
-                    headers={"WWW-Authenticate": "Bearer"},
-                )
-            jti = payload.get("jti")
-            if jti:
-                session_rec = (
-                    db.query(UserSessionRecord).filter(UserSessionRecord.id == str(jti)).first()
-                )
-                if session_rec and session_rec.is_revoked:
-                    raise HTTPException(
-                        status_code=status.HTTP_401_UNAUTHORIZED,
-                        detail="Session has been revoked. Please sign in again.",
-                        headers={"WWW-Authenticate": "Bearer"},
-                    )
     return _resolve_authenticated_user(request, auth, db, reject_invalidated_session=False)
 
 
