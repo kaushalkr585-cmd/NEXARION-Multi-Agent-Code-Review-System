@@ -223,14 +223,13 @@ export const App: React.FC = () => {
   const [isConnectingGitHub, setIsConnectingGitHub] = useState(false);
   const [activeRepoContext, setActiveRepoContext] = useState<ConversationRepoContext | null>(null);
   const [liveStatusDetail, setLiveStatusDetail] = useState<string | null>(null);
-  const lastGitHubPromptRef = useRef<string>("");
   const conversationModesRef = useRef<Map<string, ChatMode>>(new Map());
   const conversationCacheRef = useRef<Map<string, Conversation>>(new Map());
   const repoContextCacheRef = useRef<Map<string, ConversationRepoContext | null>>(new Map());
   const inspectionStreamControllersRef = useRef<Map<string, AbortController>>(new Map());
 
   const applyInspectionJobToState = useCallback(
-    (job: InspectionJob, options?: { connectionLost?: boolean; targetConvId?: string }) => {
+    (job: InspectionJob, options?: { connectionLost?: boolean; targetConvId?: string; streamingSections?: boolean }) => {
       const targetConv = options?.targetConvId || job.conversation_id;
       const isTerminal =
         job.status === "COMPLETED" ||
@@ -249,10 +248,10 @@ export const App: React.FC = () => {
             (m.role === "assistant" && idx === msgs.length - 1 && m.status === "streaming");
           if (!isMatch) return m;
           matched = true;
-          const nextContent =
-            job.final_report && job.final_report.length >= (m.content || "").length
-              ? job.final_report
-              : m.content;
+          // The main chat stream delivers section text separately from progress snapshots.
+          const nextContent = options?.streamingSections && !isTerminal
+            ? m.content
+            : job.final_report || m.content;
           const nextStatus: Message["status"] = isTerminal
             ? job.status === "FAILED" && !(nextContent || "").trim()
               ? "error"
@@ -1087,9 +1086,6 @@ export const App: React.FC = () => {
     }
     inFlightSubmitRef.current.add(submitMutexKey);
     const requestMode: ChatMode = explicitGithubRepo || githubMode ? "github" : "normal";
-    if (requestMode === "github") {
-      lastGitHubPromptRef.current = content;
-    }
     setLiveStatusDetail(null);
 
     const targetConvId = startNewConversation ? undefined : activeConversationId;
@@ -1257,6 +1253,7 @@ export const App: React.FC = () => {
               seq: Math.max(activeJobHolder.current?.seq ?? 0, seq ?? 0),
             };
             applyInspectionJobToState(job, {
+              streamingSections: true,
               connectionLost: false,
               targetConvId: streamConversationId || targetConvId || streamKey,
             });
@@ -1811,7 +1808,7 @@ export const App: React.FC = () => {
         ...prev,
         messages: (prev.messages || []).map((m) =>
           m.id === targetMsgId
-            ? { ...m, clientKey: m.clientKey || m.id, content: "", status: "streaming", error: undefined }
+            ? { ...m, clientKey: m.clientKey || m.id, content: "", status: "streaming", error: undefined, inspectionJob: undefined, repoMeta: undefined, repoCandidates: undefined }
             : m
         ),
       };
@@ -1847,6 +1844,9 @@ export const App: React.FC = () => {
         },
         {
           signal: abortController.signal,
+          onInspectionJob: ({ job }) => {
+            applyInspectionJobToState(job, { targetConvId, streamingSections: true });
+          },
           onStatus: (evt) => {
             if (activeConvIdRef.current === targetConvId) {
               setLiveStatusDetail(evt.detail || null);
@@ -2137,6 +2137,15 @@ export const App: React.FC = () => {
         },
         {
           signal: abortController.signal,
+          onInspectionJob: ({ job }) => {
+            // Edits keep their temporary message ID until onDone replaces it.
+            setActiveConversation((prev) => !prev || prev.id !== targetConvId ? prev : {
+              ...prev,
+              messages: (prev.messages || []).map((m) =>
+                m.id === asstTempId ? { ...m, inspectionJob: job } : m
+              ),
+            });
+          },
           onStatus: (evt) => {
             if (activeConvIdRef.current === targetConvId) {
               setLiveStatusDetail(evt.detail || null);
@@ -3138,7 +3147,7 @@ export const App: React.FC = () => {
                 onRetryFailedInspectionJob={handleRetryFailedInspectionJob}
                 onCancelInspectionJob={handleCancelInspectionJob}
                 onReconnectInspectionJob={handleReconnectInspectionJob}
-                onSelectRepoCandidate={async (repo: GitHubRepo) => {
+                onSelectRepoCandidate={async (repo: GitHubRepo, prompt?: string) => {
                   if (activeConversationId) {
                     try {
                       const ctx = await githubApi.setConversationRepo(activeConversationId, {
@@ -3153,11 +3162,7 @@ export const App: React.FC = () => {
                       console.warn("Failed saving repo selection:", err);
                     }
                   }
-                  const resumePrompt =
-                    lastGitHubPromptRef.current &&
-                    !lastGitHubPromptRef.current.toLowerCase().includes(repo.full_name.toLowerCase())
-                      ? `${lastGitHubPromptRef.current} (Repository: ${repo.full_name})`
-                      : `Inspect ${repo.full_name}`;
+                  const resumePrompt = prompt?.trim() || `Explore ${repo.full_name}`;
                   void handleSendMessage(resumePrompt, undefined, undefined, undefined, undefined, false, repo.full_name);
                 }}
               />

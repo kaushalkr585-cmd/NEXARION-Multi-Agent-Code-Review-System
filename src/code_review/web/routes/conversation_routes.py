@@ -52,6 +52,7 @@ from code_review.github.chat_orchestrator import (
     GitHubChatOrchestrator,
     _match_repositories_to_prompt,
     is_full_repo_inspection_intent,
+    is_repository_overview_intent,
 )
 from code_review.github.inspection_jobs import (
     ensure_inspection_tables,
@@ -2749,7 +2750,17 @@ def _create_streaming_response(
         )
 
         try:
-            if not resolved_plan.clarification_message:
+            quick_tour = (
+                resolved_plan.use_github_orchestrator
+                and resolved_plan.intent == UserIntent.GITHUB_REPO_INSPECTION
+                and is_repository_overview_intent(last_prompt)
+            )
+            if quick_tour:
+                # Tours use GitHub evidence directly, with no model or memory retrieval.
+                system_prompt = ""
+                trimmed_history = []
+                effective_model = "repository-tour"
+            elif not resolved_plan.clarification_message:
                 if active_provider not in ("ollama", "nvidia", "llm"):
                     raise ValueError(f"unsupported ai model provider: {active_provider}")
 
@@ -3463,7 +3474,7 @@ def _create_streaming_response(
                     message_ids=msg_ids_to_index,
                     source_mode=resolved_plan.mode,
                     contains_repo_context=resolved_plan.use_github_orchestrator,
-                    summarize=True,
+                    summarize=not quick_tour,
                     llm_client=client,
                 )
 
@@ -3727,8 +3738,17 @@ def _generate_assistant_reply(
     if route_plan and route_plan.clarification_message:
         return route_plan.clarification_message
 
+    last_user_query = next(
+        (m.get("content", "") for m in reversed(messages) if m.get("role") == "user"),
+        None,
+    )
+    quick_tour = (
+        use_gh_orch and db is not None and route_plan is not None
+        and route_plan.intent == UserIntent.GITHUB_REPO_INSPECTION
+        and is_repository_overview_intent(last_user_query or "")
+    )
     try:
-        client = get_llm_client(
+        client = None if quick_tour else get_llm_client(
             provider=provider,
             model=model_override,
             timeout=120.0 if use_gh_orch else settings.llm_timeout_seconds,
@@ -3775,7 +3795,7 @@ def _generate_assistant_reply(
                 status_code=norm.status_code,
                 detail=norm.user_message,
             )
-    elif not client.is_available():
+    elif not quick_tour and not client.is_available():
         norm = normalize_ai_error(Exception("Service unavailable"), provider)
         get_performance_monitor().record(
             RequestPerformanceRecord(
@@ -3795,12 +3815,8 @@ def _generate_assistant_reply(
             detail=norm.user_message,
         )
 
-    effective_model = getattr(client, "model", model_override or effective_model)
-    last_user_query = next(
-        (m.get("content", "") for m in reversed(messages) if m.get("role") == "user"),
-        None,
-    )
-    system_prompt = _build_system_prompt(
+    effective_model = "repository-tour" if quick_tour else getattr(client, "model", model_override or effective_model)
+    system_prompt = "" if quick_tour else _build_system_prompt(
         diff_context=diff_context,
         document_context=document_context,
         memory_context=None if use_gh_orch else memory_context,

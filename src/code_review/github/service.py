@@ -1135,6 +1135,7 @@ class GitHubService:
         *,
         recursive: bool = True,
         max_entries: int = 5000,
+        walk_truncated: bool = True,
     ) -> dict[str, Any]:
         self._authorize_operation("get_repository_tree", owner=owner, repo=repo)
         repo_slug = f"{owner}/{repo}"
@@ -1148,7 +1149,7 @@ class GitHubService:
             "repo_tree",
             repo=repo_slug,
             ref=target_ref,
-            extra={"recursive": recursive, "max": max_entries},
+            extra={"recursive": recursive, "max": max_entries, "walk": walk_truncated},
         )
         cached = self._cache.get(cache_key)
         if cached is not None:
@@ -1181,7 +1182,7 @@ class GitHubService:
         fallback_used = False
         fallback_truncated = False
 
-        if recursive and api_truncated:
+        if recursive and api_truncated and walk_truncated:
             try:
                 walked, fallback_truncated = self._walk_subtree_fallback(
                     owner,

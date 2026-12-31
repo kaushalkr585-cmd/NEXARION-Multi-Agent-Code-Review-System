@@ -1,4 +1,4 @@
-import React from "react";
+import { CheckIcon, GitBranchIcon, GithubIcon } from "../icons/Icons";
 import type { InspectionJob } from "../../types";
 
 interface InspectionJobCardProps {
@@ -10,180 +10,168 @@ interface InspectionJobCardProps {
   onReconnect?: (jobId: string) => void;
 }
 
-const STATUS_BADGE: Record<string, string> = {
-  PENDING: "bg-zinc-800 text-zinc-200 border-zinc-600/60",
-  RUNNING: "bg-sky-950/60 text-sky-200 border-sky-500/40",
-  COMPLETED: "bg-emerald-950/50 text-emerald-200 border-emerald-500/40",
-  PARTIAL: "bg-amber-950/50 text-amber-200 border-amber-500/40",
-  FAILED: "bg-red-950/50 text-red-200 border-red-500/40",
-  CANCELLED: "bg-zinc-900 text-zinc-400 border-zinc-700",
-};
+const stages = [
+  ["discovery", "Mapping the repository", "Repository structure"],
+  ["retrieval", "Reading project files", "File retrieval"],
+  ["inspection", "Inspecting the code", "Code inspection"],
+  ["agent_analysis", "Checking security and code quality", "Security and quality checks"],
+  ["evidence_validation", "Verifying findings against the code", "Evidence verification"],
+  ["report_generation", "Writing your report", "Report sections"],
+  ["persistence", "Saving your report", "Report saved"],
+] as const;
 
-const SECTION_STATUS_DOT: Record<string, string> = {
-  COMPLETED: "bg-emerald-400",
-  RUNNING: "bg-sky-400 animate-pulse",
-  FAILED: "bg-red-400",
-  PENDING: "bg-zinc-600",
-};
-
-export const InspectionJobCard: React.FC<InspectionJobCardProps> = ({
-  job,
-  connectionLost = false,
-  onResume,
-  onRetryFailed,
-  onCancel,
-  onReconnect,
-}) => {
-  const isActive = job.status === "PENDING" || job.status === "RUNNING";
-  const canResume = job.status === "PARTIAL" || job.status === "FAILED" || job.status === "CANCELLED";
-  const hasFailedSections =
-    (job.metrics?.failed_report_sections ?? 0) > 0 ||
-    (job.report_sections || []).some((s) => s.status === "FAILED");
-
-  const stageLabel = (job.current_stage || "discovery").replace(/_/g, " ");
-  const checkpointLabel = job.last_completed_checkpoint
-    ? job.last_completed_checkpoint.replace(/_/g, " ")
-    : "none yet";
-
+export function RepositoryHeading({ repository, branch, commit_sha }: {
+  repository: string;
+  branch: string;
+  commit_sha?: string | null;
+}) {
   return (
-    <div
-      data-ask-nexarion-ignore="true"
-      className="mb-3 rounded-xl border border-white/15 bg-black/40 p-3 text-xs font-mono text-neutral-300"
-    >
-      <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-white/10">
-        <div className="flex flex-wrap items-center gap-2 min-w-0">
-          <span
-            className={`px-2 py-0.5 rounded-md border text-[10px] font-semibold tracking-wide ${
-              STATUS_BADGE[job.status] || STATUS_BADGE.PENDING
-            }`}
-          >
-            {job.status}
-          </span>
-          <span className="text-neutral-200 truncate">
-            Stage: <strong className="text-white">{stageLabel}</strong>
-          </span>
-          <span className="text-neutral-500">
-            Checkpoint: <span className="text-neutral-300">{checkpointLabel}</span>
-          </span>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-1.5">
-          {isActive && onCancel && (
-            <button
-              type="button"
-              onClick={() => onCancel(job.id)}
-              className="px-2 py-1 rounded-md bg-white/10 hover:bg-red-500/20 border border-white/15 hover:border-red-400/40 text-neutral-200 hover:text-red-200 text-[11px] transition-colors cursor-pointer"
-            >
-              Cancel Inspection
-            </button>
-          )}
-          {connectionLost && isActive && onReconnect && (
-            <button
-              type="button"
-              onClick={() => onReconnect(job.id)}
-              className="px-2 py-1 rounded-md bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/40 text-sky-100 text-[11px] transition-colors cursor-pointer"
-            >
-              Reconnect
-            </button>
-          )}
-          {(canResume || hasFailedSections) && onRetryFailed && (
-            <button
-              type="button"
-              onClick={() => onRetryFailed(job.id)}
-              className="px-2 py-1 rounded-md bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/40 text-amber-100 text-[11px] transition-colors cursor-pointer"
-            >
-              Retry Failed Stage
-            </button>
-          )}
-          {canResume && onResume && (
-            <button
-              type="button"
-              onClick={() => onResume(job.id)}
-              className="px-2 py-1 rounded-md bg-white/10 hover:bg-white/20 border border-white/20 text-white text-[11px] transition-colors cursor-pointer"
-            >
-              Resume Inspection
-            </button>
-          )}
-        </div>
-      </div>
-
-      {/* Real file verification & report section counts (never fake percentages) */}
-      <div className="mt-2 grid grid-cols-2 sm:grid-cols-5 gap-2 text-[11px]">
-        <div className="rounded-lg bg-white/[0.03] px-2 py-1 border border-white/[0.06]">
-          <div className="text-neutral-500 text-[10px]">Discovered</div>
-          <div className="text-white font-semibold">{job.metrics?.discovered ?? 0}</div>
-        </div>
-        <div className="rounded-lg bg-white/[0.03] px-2 py-1 border border-white/[0.06]">
-          <div className="text-neutral-500 text-[10px]">Retrieved</div>
-          <div className="text-white font-semibold">{job.metrics?.retrieved ?? 0}</div>
-        </div>
-        <div className="rounded-lg bg-white/[0.03] px-2 py-1 border border-white/[0.06]">
-          <div className="text-neutral-500 text-[10px]">Inspected</div>
-          <div className="text-white font-semibold">{job.metrics?.inspected ?? 0}</div>
-        </div>
-        <div className="rounded-lg bg-white/[0.03] px-2 py-1 border border-white/[0.06]">
-          <div className="text-neutral-500 text-[10px]">Analysed</div>
-          <div className="text-white font-semibold">{job.metrics?.analysed ?? 0}</div>
-        </div>
-        <div className="rounded-lg bg-white/[0.03] px-2 py-1 border border-white/[0.06]">
-          <div className="text-neutral-500 text-[10px]">Sections</div>
-          <div className="text-white font-semibold">
-            {job.metrics?.completed_report_sections ?? 0} / {job.metrics?.total_report_sections ?? 11}
-          </div>
-        </div>
-      </div>
-
-      {job.metrics?.completed_agents && job.metrics.completed_agents.length > 0 && (
-        <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[10px]">
-          <span className="text-neutral-500">Agents:</span>
-          {job.metrics.completed_agents.map((ag) => (
-            <span
-              key={ag}
-              className="px-1.5 py-0.5 rounded bg-white/[0.05] border border-white/10 text-neutral-300"
-            >
-              {ag}
-            </span>
-          ))}
-        </div>
-      )}
-
-      {job.report_sections && job.report_sections.length > 0 && (
-        <div className="mt-2 flex flex-wrap gap-1.5 text-[10px]">
-          {job.report_sections.map((sec) => (
-            <span
-              key={sec.key}
-              title={sec.error_message || `${sec.title}: ${sec.status}`}
-              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-white/[0.03] border border-white/10 text-neutral-300"
-            >
-              <span
-                className={`w-1.5 h-1.5 rounded-full ${
-                  SECTION_STATUS_DOT[sec.status] || SECTION_STATUS_DOT.PENDING
-                }`}
-              />
-              <span>{sec.title}</span>
-            </span>
-          ))}
-        </div>
-      )}
-
-      {job.metrics?.current_section && job.status === "RUNNING" && (
-        <div className="mt-2 text-[11px] text-sky-300">
-          Generating section: {job.metrics.current_section}...
-        </div>
-      )}
-
-      {connectionLost && isActive && (
-        <div className="mt-2 rounded-lg border border-sky-500/30 bg-sky-950/30 px-2.5 py-1.5 text-[11px] text-sky-200 font-sans">
-          Browser stream connection interrupted while the backend inspection job continues running cleanly from checkpoint{" "}
-          <strong>{checkpointLabel}</strong>. Reconnecting automatically or click <strong>Reconnect</strong>.
-        </div>
-      )}
-
-      {job.error_message && (job.status === "PARTIAL" || job.status === "FAILED") && (
-        <div className="mt-2 rounded-lg border border-amber-500/30 bg-amber-950/25 px-2.5 py-1.5 text-[11px] text-amber-200 font-sans">
-          {job.error_message}
-        </div>
-      )}
+    <div data-ask-nexarion-ignore="true" className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-[13px] leading-5 [overflow-wrap:anywhere]">
+      <span className="flex items-center gap-2 min-w-0 font-medium text-neutral-200">
+        <GithubIcon className="h-4 w-4 shrink-0" />
+        <span>{repository}</span>
+      </span>
+      <span className="flex min-w-0 items-center gap-1.5 text-neutral-400">
+        <GitBranchIcon className="h-3.5 w-3.5 shrink-0" />
+        <span>{branch}</span>
+      </span>
+      {commit_sha && <code className="text-xs text-neutral-400">{commit_sha.slice(0, 7)}</code>}
     </div>
   );
-};
+}
+
+function ProgressRow({ label, status, error }: { label: string; status: string; error?: string | null }) {
+  return (
+    <li className="flex gap-2.5 items-start py-1 text-[13px] leading-5">
+      {status === "COMPLETED" ? (
+        <CheckIcon className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
+      ) : status === "RUNNING" ? (
+        <span className="m-0.5 h-3.5 w-3.5 shrink-0 rounded-full border-2 border-white/20 border-t-white motion-safe:animate-spin" />
+      ) : (
+        <span className="m-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-current" />
+      )}
+      <span className={status === "RUNNING" ? "text-white" : "text-neutral-400"}>
+        {label}
+        <span className={["FAILED", "PARTIAL"].includes(status) ? "ml-1 text-amber-300" : "sr-only"}>
+          {status.toLowerCase()}
+        </span>
+        {error && <span className="block text-amber-200">{error}</span>}
+      </span>
+    </li>
+  );
+}
+
+const action = "min-h-10 px-3 rounded-xl text-[13px] font-medium text-neutral-200 bg-white/[0.06] hover:bg-white/10 transition-colors disabled:opacity-50";
+const formatCount = (n: number) => n.toLocaleString();
+
+export function InspectionJobCard({
+  job, connectionLost, onResume, onRetryFailed, onCancel, onReconnect,
+}: InspectionJobCardProps) {
+  const active = job.status === "PENDING" || job.status === "RUNNING";
+  const running = active && !connectionLost && !job.cancel_requested;
+  const completed = job.status === "COMPLETED";
+  const canResume = !active && !completed;
+  const { metrics, stage_states: states } = job;
+  const sections = job.report_sections ?? [];
+  const failed = metrics.failed_report_sections || sections.some((s) => s.status === "FAILED");
+  const current = Math.max(0, stages.findIndex(([key]) => key === job.current_stage));
+  const finished = stages.filter(([key]) => states?.[key]?.status === "COMPLETED").length;
+  const sectionProgress = job.current_stage === "report_generation" && metrics.total_report_sections
+    && states?.report_generation?.status !== "COMPLETED"
+    ? metrics.completed_report_sections / metrics.total_report_sections : 0;
+  const progress = (finished + sectionProgress) / stages.length;
+  const heading = active
+    ? connectionLost ? "Reconnecting to your audit…" : job.cancel_requested ? "Stopping audit…"
+      : job.status === "PENDING" ? "Preparing your audit…" : stages[current][1]
+    : completed ? "Audit complete" : job.status === "PARTIAL" ? "Partial report available"
+    : job.status === "CANCELLED" ? "Audit stopped" : "Audit interrupted";
+  const counts = [
+    ["Files found", metrics.discovered],
+    ["Retrieved", metrics.retrieved],
+    ["Inspected", metrics.inspected],
+    ["Analyzed", metrics.analysed],
+    ["Failed", metrics.failed_files],
+  ] as const;
+  const sectionLabel = `${metrics.completed_report_sections} of ${metrics.total_report_sections} sections`;
+  const visibleStart = Math.min(Math.max(0, current - 1), stages.length - 3);
+
+  return (
+    <section
+      aria-label="Repository audit"
+      data-ask-nexarion-ignore="true"
+      className="mb-4 w-full max-w-2xl rounded-2xl border border-white/10 bg-gradient-to-b from-[#131416] to-[#0d0e10] px-4 pt-4 sm:px-5 sm:pt-5 text-sm leading-relaxed text-neutral-400 [overflow-wrap:anywhere]"
+    >
+      <RepositoryHeading {...job} />
+      <div className="mt-4 flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+        <div role="status" className="flex items-center gap-2 text-base font-medium tracking-tight text-neutral-100">
+          {completed && <CheckIcon className="h-5 w-5 shrink-0 text-emerald-400" />}
+          {heading}
+        </div>
+        {active && onCancel && (
+          <button type="button" disabled={job.cancel_requested} onClick={() => onCancel(job.id)}
+            className="min-h-10 -my-1 px-2 text-[13px] text-neutral-400 transition-colors hover:text-red-300 disabled:opacity-50">
+            Cancel
+          </button>
+        )}
+      </div>
+      {running && (
+        <div className="mt-3 h-1 overflow-hidden rounded-full bg-white/10" role="progressbar"
+          aria-label="Audit stages completed" aria-valuemax={stages.length}
+          aria-valuenow={progress ? finished : undefined}>
+          <div className={progress
+            ? "h-full rounded-full bg-emerald-300 motion-safe:transition-[width] duration-500"
+            : "audit-indeterminate h-full w-1/3 rounded-full bg-gradient-to-r from-transparent via-emerald-300 to-transparent"}
+            style={progress ? { width: `${progress * 100}%` } : undefined} />
+        </div>
+      )}
+      <div className="mt-2 flex flex-wrap gap-x-4 text-[13px] tabular-nums">
+        {metrics.discovered > 0 && <span>{formatCount(metrics.discovered)} files found</span>}
+        {metrics.inspected > 0 && <span>{formatCount(metrics.inspected)} inspected</span>}
+        {(metrics.completed_report_sections > 0 || job.current_stage === "report_generation") && <span>{sectionLabel}</span>}
+      </div>
+      {running && (
+        <ul className="my-3">
+          {stages.slice(visibleStart, visibleStart + 3).map(([key, , label]) => (
+            <ProgressRow key={key} label={label} status={states?.[key]?.status ?? "PENDING"} />
+          ))}
+        </ul>
+      )}
+      {active && connectionLost && <p className="my-2">Your audit can continue in the background. Reconnect for live updates.</p>}
+      {canResume && job.error_message && <p className="my-2 text-amber-200">{job.error_message}</p>}
+      {(canResume || (active && connectionLost) || (!active && failed)) && (
+        <div className="my-3 flex flex-wrap gap-2">
+          {active && connectionLost && onReconnect && <button type="button" className={action} onClick={() => onReconnect(job.id)}>Reconnect</button>}
+          {canResume && onResume && <button type="button" className={action} onClick={() => onResume(job.id)}>Resume audit</button>}
+          {!active && (canResume || failed) && onRetryFailed && <button type="button" className={action} onClick={() => onRetryFailed(job.id)}>Retry failed stage</button>}
+        </div>
+      )}
+      <details className="group/progress mt-3 border-t border-white/[0.08]">
+        <summary className="flex cursor-pointer list-none items-center justify-between gap-2 min-h-12 text-[13px] text-neutral-300 hover:text-white [&::-webkit-details-marker]:hidden">
+          <span className="group-open/progress:hidden">View detailed progress</span>
+          <span className="hidden group-open/progress:inline">Hide detailed progress</span>
+          <svg aria-hidden="true" viewBox="0 0 16 16" className="h-4 w-4 motion-safe:transition-transform group-open/progress:rotate-180">
+            <path d="m4 6 4 4 4-4" stroke="currentColor" strokeWidth="1.5" fill="none" strokeLinecap="round" />
+          </svg>
+        </summary>
+        <div className="pb-4 space-y-3">
+          <dl className="grid grid-cols-2 gap-3 sm:grid-cols-5 text-[13px]">
+            {counts.map(([title, count]) => (
+              <div key={title}><dt>{title}</dt><dd className="text-base text-neutral-100 tabular-nums">{formatCount(count)}</dd></div>
+            ))}
+          </dl>
+          {metrics.completed_agents.length > 0 && <p>Completed checks · {metrics.completed_agents.join(", ")}</p>}
+          {metrics.failed_agents?.map(({ agent, error_message }) => <p className="text-amber-200" key={agent}>{agent} · {error_message || "Check failed"}</p>)}
+          <ul className="border-t border-white/10 pt-3">
+            {stages.map(([key, , label]) => <ProgressRow key={key} label={label} status={states?.[key]?.status ?? "PENDING"} error={states?.[key]?.error_message} />)}
+          </ul>
+          {sections.length > 0 && (
+            <div className="border-t border-white/10 pt-3">
+              <p className="mb-1 font-medium text-neutral-200">{sectionLabel} complete</p>
+              <ol>{sections.map((s) => <ProgressRow key={s.key} label={s.title.replace(/^\d+\.\s*/, "")} status={s.status} error={s.error_message} />)}</ol>
+            </div>
+          )}
+        </div>
+      </details>
+    </section>
+  );
+}

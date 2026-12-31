@@ -143,7 +143,7 @@ export const AdaptiveStatusIndicator: React.FC<AdaptiveStatusIndicatorProps> = (
       state === "reviewing" ||
       state === "streaming";
 
-    if (!isRotatingState || messages.length <= 1) {
+    if (overrideMessage || !isRotatingState || messages.length <= 1) {
       return;
     }
 
@@ -157,7 +157,7 @@ export const AdaptiveStatusIndicator: React.FC<AdaptiveStatusIndicatorProps> = (
     }, 3800);
 
     return () => clearInterval(interval);
-  }, [state, type, messages.length]);
+  }, [state, type, messages.length, overrideMessage]);
 
   const currentText = overrideMessage || messages[messageIndex % messages.length];
 
@@ -189,7 +189,7 @@ export const AdaptiveStatusIndicator: React.FC<AdaptiveStatusIndicatorProps> = (
         </>
       )}
 
-      <div className="px-4 py-3 rounded-2xl bg-black/60 border border-white/10 rounded-tl-sm text-xs text-neutral-400 flex items-center gap-2.5 backdrop-blur-md shadow-sm">
+      <div role="status" className="flex min-h-8 items-center gap-3 py-1 text-sm leading-6 text-neutral-300">
         {isAnimated ? (
           <span className="thinking-dots-container flex-shrink-0" aria-hidden="true">
             <span className="thinking-dot" />
@@ -205,8 +205,8 @@ export const AdaptiveStatusIndicator: React.FC<AdaptiveStatusIndicatorProps> = (
         )}
 
         <span
-          className={`font-mono text-[11px] text-neutral-400 transition-opacity duration-200 select-none ${
-            isFading ? "opacity-0" : "opacity-100"
+          className={`motion-safe:transition-opacity duration-200 select-none ${
+            isFading && !overrideMessage ? "opacity-0" : "opacity-100"
           }`}
         >
           {currentText}

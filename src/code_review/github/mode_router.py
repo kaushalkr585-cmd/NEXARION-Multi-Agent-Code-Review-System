@@ -214,7 +214,7 @@ _POSSESSIVE_REPO_RE = re.compile(
 )
 
 _REPO_TARGET_VERB_RE = re.compile(
-    r"\b(?:inspect|analyze|analyse|audit|review|scan|explore|examine|check|search|fetch|list|summarize|read|explain)\b"
+    r"\b(?:inspect|analyze|analyse|audit|review|scan|explore|browse|examine|check|search|fetch|list|summari[sz]e|read|explain|describe)\b"
     r".{0,140}"
     r"(?:\b(?:my|our|this|the)\s+(?:[A-Za-z0-9_.-]+\s+)?(?:github\s+)?(?:repos?|repository|repositories|codebase)\b"
     r"|\b[A-Za-z0-9][A-Za-z0-9_.-]{1,40}\s+(?:github\s+)?(?:repos?|repository|repositories|codebase)\b"
@@ -660,12 +660,22 @@ class IntentClassifier:
                         mentions_known_repo = True
                         break
 
-        has_repo_list_ask = any(p in prose_lower for p in REPO_LIST_PHRASES)
+        has_repo_list_ask = any(
+            re.search(r"\b" + p + r"(?:s|itories)?\b", prose_lower) for p in REPO_LIST_PHRASES
+        )
         has_targeted_pr = (has_pr_url or bool(_TARGETED_PR_ACTION_RE.search(prose_only))) and not bool(
             re.search(r"\bwhat\s+is\s+a\s+pull\s+request\b", prose_lower)
         )
+        selected_repo_request = (explicit_repo or (mode == "github" and has_locked_repo)) and re.fullmatch(
+            r"(?:please\s+)?(?:(?:explore|browse|summari[sz]e|inspect|audit|review)(?:\s+(?:it|this|repo|repository|codebase))?"
+            r"|(?:(?:give me|show me|run|start|do)\s+)?(?:(?:a|an|the|quick|full|deep|security)\s+)*"
+            r"(?:tour|overview|summary|audit|inspection|review))[.!?]*",
+            prose_lower.strip(),
+        )
         has_explicit_repo_target = bool(
             has_gh_url
+            or selected_repo_request
+            or re.fullmatch(r"(?:please\s+)?(?:explore|browse)\s+(?:a\s+)?(?:repository|repo)[.!?]*", prose_lower)
             or slug_in_prompt
             or mentions_known_repo
             or _POSSESSIVE_REPO_RE.search(prose_only)
@@ -1105,7 +1115,7 @@ class ProgressMessageManager:
             return cls.status_event("analyzing", "Planning pull request inspection...")
         if intent == UserIntent.GITHUB_REPO_LIST:
             return cls.status_event("discovering", "Discovering repositories...")
-        return cls.status_event("analyzing", "Planning GitHub inspection...")
+        return cls.status_event("analyzing", "Opening repository…")
 
     @classmethod
     def for_github_tool(cls, tool_name: str, detail: str) -> dict[str, str]:

@@ -28,6 +28,7 @@ from code_review.github.mode_router import (
     UserIntent,
     extract_explicit_repo_slug,
 )
+from code_review.github.repository_tour import stream_repository_tour
 from code_review.github.service import GitHubApiError, GitHubAuthError, GitHubService
 from code_review.github.tools import GITHUB_TOOL_DEFINITIONS, GitHubToolRegistry
 from code_review.llm.client import OllamaClient
@@ -101,56 +102,71 @@ GENERIC_REPO_TERMS = {
     "backend",
 }
 
-INSPECTION_PATTERNS = re.compile(
-    r"\b(inspect|analyze|analyse|audit|review|overview|architecture|explore|examine|deep dive|explain|summarize|describe)\b",
+_OVERVIEW_REQUEST = re.compile(
+    r"\b(?:explore|browse|overview|tour|walkthrough|walk me through|summari[sz]e|summary|"
+    r"describe|explain|show me around|tell me about|quick look|what does)\b",
     re.IGNORECASE,
 )
-REPO_NOUNS = re.compile(
-    r"\b(repo|repository|project|codebase|application|architecture|backend|frontend)\b",
+_AUDIT_REQUEST = re.compile(
+    r"\b(?:audit|inspect|review)\b|"
+    r"\b(?:full|deep|comprehensive|complete|thorough|in[- ]depth|repo[- ]wide)\s+"
+    r"(?:(?:repository|repo|codebase|security|code)\s+)?(?:analysis|scan|inspection|review|audit)\b|"
+    r"\b(?:analy[sz]e|scan)\b.{0,35}\b(?:entire|whole|full)\b",
     re.IGNORECASE,
 )
+_NEGATED_AUDIT = re.compile(
+    r"\b(?:no|not|don['’]?t|without|avoid|skip|instead of|rather than|never)\b"
+    r"[^.!?\n]{0,50}\b(?:audit|inspection|inspect|review|analysis|scan)\b",
+    re.IGNORECASE,
+)
+
+
+def _request_text(prompt: str) -> str:
+    # Repository names such as owner/code-review or security-audit are not commands.
+    text = re.sub(r"https?://github\.com/\S+|[\w.-]+/[\w.-]+", "repository", prompt or "", flags=re.I)
+    return re.sub(r"\w+(?:[-.]\w+)+", "name", text.lower()).strip()
 
 
 def is_full_repo_inspection_intent(prompt: str) -> bool:
-    if not prompt:
+    """Shared by durable jobs and inline inspections, after GitHub authorization."""
+    text = _request_text(prompt)
+    if not _AUDIT_REQUEST.search(text) or _NEGATED_AUDIT.search(text):
         return False
-    clean = prompt.strip()
-    lower = clean.lower()
-    if any(
-        phrase in lower
-        for phrase in (
-            "your multi-agent",
-            "your architecture",
-            "your ui",
-            "your performance",
-            "deployed you",
-            "deployed u",
-            "test you",
-            "test u",
-        )
+    if re.search(r"\b(?:your (?:multi|architecture|ui|performance)|deployed (?:you|u)|test (?:you|u))\b", text):
+        return False
+    if re.search(r"\b(?:pull request|pr|diff|commit|branch|folder|directory)\b", text):
+        return False
+    if re.search(r"\b(?:quick|brief|lightweight|high level|just explore|only explore)\b", text):
+        return False
+    if re.search(r"\b(?:file|function|class|module|readme|endpoint)\b", text.partition(" and ")[0]):
+        return False
+    # A tour of a review tool or a summary of an audit is still a conversational request.
+    overview = _OVERVIEW_REQUEST.search(text)
+    if overview and not _AUDIT_REQUEST.search(text[:overview.start()]) and not re.search(
+        r"\b(?:run|perform|conduct|do|start|and|then)\s+(?:(?:a|an|the|full|security|code)\s+)*"
+        r"(?:audit|inspect|review|inspection)\b", text
     ):
         return False
-    has_verb = bool(INSPECTION_PATTERNS.search(clean))
-    has_noun = bool(REPO_NOUNS.search(clean))
-    if has_verb and has_noun:
-        # Pure conceptual questions like "Explain microservice architecture" or "Explain how backend architecture works"
-        if lower.startswith(("explain how ", "what is ", "how does ")) and not any(
-            tok in lower for tok in ("my ", "our ", "this ", "repo", "repository", "codebase", "/")
-        ):
-            return False
-        return True
-    return any(
-        phrase in lower
-        for phrase in (
-            "inspect my",
-            "review my repo",
-            "review my repository",
-            "analyze my",
-            "audit my",
-            "explain the architecture of my repository",
-            "explain my codebase",
-            "project architecture of my",
+    return bool(
+        re.search(r"\b(?:repo|repository|project|codebase|application)\b", text)
+        or re.search(r"\b(?:full|comprehensive|deep|security)\s+(?:audit|review|inspection|analysis|scan)\b", text)
+        or re.fullmatch(r"(?:please )?(?:(?:run|start|do) (?:an? )?)?(?:audit|inspect|review)(?: it| this)?[.!?]*", text)
+    )
+
+
+def is_repository_overview_intent(prompt: str) -> bool:
+    """Keep focused questions in the interactive file/tool flow."""
+    text = _request_text(prompt)
+    return bool(
+        _OVERVIEW_REQUEST.search(text)
+        and not is_full_repo_inspection_intent(prompt)
+        and not re.search(
+            r"\b(?:file|function|class|module|readme|commit|branch|diff|issue|pull request|"
+            r"bug|error|fix|debug|where|why|how|auth|authentication|endpoint|implementation|"
+            r"vulnerabilities|performance|architecture|explain the code|line by line|changes|folder|directory)\b",
+            text,
         )
+        and not re.search(r"\.(?:py|[jt]sx?|json|md|go|rs|java|html|css|ya?ml)\b", prompt, re.I)
     )
 
 
@@ -777,6 +793,13 @@ class GitHubChatOrchestrator:
         effective_allowed_tools = (
             self.allowed_tools if self.allowed_tools is not None else guard.allowed_tools
         )
+        if guard.intent == UserIntent.GITHUB_REPO_INSPECTION:
+            if is_repository_overview_intent(prompt):
+                effective_allowed_tools = effective_allowed_tools.intersection(
+                    {"get_user_repositories", "get_repository_details", "get_repository_tree", "fetch_file"}
+                )
+            elif (_OVERVIEW_REQUEST.search(prompt) or _NEGATED_AUDIT.search(prompt)) and not is_full_repo_inspection_intent(prompt):
+                effective_allowed_tools = effective_allowed_tools - {"run_security_and_quality_agents"}
         turn_grant = GitHubAccessGuard.authorize_chat_turn(
             db=self.db,
             user=self.user,
@@ -854,6 +877,7 @@ class GitHubChatOrchestrator:
     ) -> Iterator[dict[str, Any]]:
         active_repo_full: str | None = None
         active_branch: str | None = None
+        description = ""
 
         yield {"type": "status", "stage": "connecting", "detail": "Connecting to GitHub..."}
 
@@ -861,13 +885,16 @@ class GitHubChatOrchestrator:
             owner_p, repo_p = prompt_repo_slug.split("/", 1)
             try:
                 details = gh_service.get_repository_details(owner_p, repo_p)
+                description = details.get("description") or ""
                 active_repo_full = details.get("full_name") or prompt_repo_slug
                 active_branch = details.get("default_branch") or "main"
+                if locked_ctx and locked_ctx.repository_full_name == active_repo_full:
+                    active_branch = locked_ctx.selected_branch or active_branch
                 if should_persist_repo_context:
                     self._save_repo_context(
                         full_name=active_repo_full,
                         repo_id=str(details.get("id") or ""),
-                        default_branch=active_branch,
+                        default_branch=details.get("default_branch") or "main",
                         selected_branch=active_branch,
                     )
             except (GitHubAuthError, httpx.HTTPStatusError):
@@ -935,16 +962,7 @@ class GitHubChatOrchestrator:
                 }
                 return
 
-            is_listing_repos = guard.intent == UserIntent.GITHUB_REPO_LIST or any(
-                phrase in prompt.lower()
-                for phrase in (
-                    "list my repo",
-                    "show my repo",
-                    "what repositories",
-                    "which repositories",
-                    "my repos",
-                )
-            )
+            is_listing_repos = guard.intent == UserIntent.GITHUB_REPO_LIST
 
             # Match repositories against the current prompt with priority over old conversation context
             matched_repo, ambiguous = (
@@ -955,6 +973,7 @@ class GitHubChatOrchestrator:
 
             if matched_repo:
                 active_repo_full = matched_repo["full_name"]
+                description = matched_repo.get("description") or ""
                 active_branch = matched_repo.get("default_branch") or "main"
                 if should_persist_repo_context:
                     self._save_repo_context(
@@ -971,18 +990,9 @@ class GitHubChatOrchestrator:
                 yield {
                     "type": "repo_select",
                     "candidates": ambiguous,
-                    "message": "Multiple repositories match or are available. Select the repository you want me to inspect:",
+                    "message": "Which repository should I open?",
                 }
-                lines = [
-                    "I found multiple repositories in your connected GitHub account. Which one should I inspect?\n"
-                ]
-                for r in ambiguous[:8]:
-                    vis = "Private" if r.get("private") else "Public"
-                    desc = f" — {r['description']}" if r.get("description") else ""
-                    lines.append(
-                        f"- **{r['full_name']}** ({vis}, branch `{r.get('default_branch', 'main')}`){desc}"
-                    )
-                yield {"type": "token", "chunk": "\n".join(lines)}
+                yield {"type": "token", "chunk": "Which repository should I open?"}
                 return
 
         # 4. Check for Dedicated Full Repository Inspection Intent
@@ -991,6 +1001,27 @@ class GitHubChatOrchestrator:
             if active_repo_full and "/" in active_repo_full
             else (None, None)
         )
+
+        if guard.intent == UserIntent.GITHUB_REPO_INSPECTION and is_repository_overview_intent(prompt):
+            if not default_owner or not default_repo:
+                yield {"type": "token", "chunk": "Select a repository or paste its GitHub URL for a quick tour."}
+                return
+            if "get_repository_tree" not in effective_allowed_tools:
+                yield {"type": "token", "chunk": "I need read access to the repository tree to show its structure."}
+                return
+            branch = active_branch or "main"
+            yield {"type": "meta", "repository": active_repo_full, "branch": branch, "commit_sha": None}
+            yield {"type": "status", "stage": "exploring", "detail": "Finding the main folders and entry points…"}
+            try:
+                for chunk in stream_repository_tour(
+                    gh_service, default_owner, default_repo, branch,
+                    description=description,
+                    allow_manifest="fetch_file" in effective_allowed_tools,
+                ):
+                    yield {"type": "token", "chunk": chunk}
+            except GitHubApiError:
+                yield {"type": "token", "chunk": "I couldn’t open this branch. Check GitHub access and try again."}
+            return
 
         full_inspection_required_tools = {
             "explore_repository_overview",
@@ -1423,7 +1454,6 @@ class GitHubChatOrchestrator:
         active_branch = result.get("branch") or branch
         tech_stack = overview.get("tech_stack", [])
         tech_stack_detailed = overview.get("tech_stack_detailed", {})
-        manifests = overview.get("manifests", {})
         entry_points = overview.get("entry_points", [])
         top_dirs = overview.get("top_directories", [])
         top_dir_counts = overview.get("top_directory_counts", {})

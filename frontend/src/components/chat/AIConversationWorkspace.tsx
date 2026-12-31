@@ -44,7 +44,7 @@ import { FilePreviewModal } from "./FilePreviewModal";
 import { FeedbackModal } from "./FeedbackModal";
 import { feedbackApi } from "../../services/api";
 import { ComposerIntegrationsMenu } from "./ComposerIntegrationsMenu";
-import { InspectionJobCard } from "./InspectionJobCard";
+import { InspectionJobCard, RepositoryHeading } from "./InspectionJobCard";
 import {
   getCurrentViewportBounds,
   resizeTextareaElement,
@@ -124,7 +124,7 @@ interface AIConversationWorkspaceProps {
   liveStatusDetail?: string | null;
   onConnectGitHub?: () => void;
   onOpenGitHubSettings?: () => void;
-  onSelectRepoCandidate?: (repo: GitHubRepo) => void;
+  onSelectRepoCandidate?: (repo: GitHubRepo, prompt?: string) => void;
   onResumeInspectionJob?: (jobId: string) => void;
   onRetryFailedInspectionJob?: (jobId: string) => void;
   onCancelInspectionJob?: (jobId: string) => void;
@@ -1583,7 +1583,9 @@ export const AIConversationWorkspace: React.FC<AIConversationWorkspaceProps> = R
                     generationState={generationState}
                     generationType={diffContext ? "diff" : generationType}
                     liveStatusDetail={isStreamingThis ? liveStatusDetail : null}
-                    onSelectRepoCandidate={onSelectRepoCandidate}
+                    onSelectRepoCandidate={onSelectRepoCandidate && ((repo) =>
+                      onSelectRepoCandidate(repo, messages[idx - 1]?.role === "user" ? messages[idx - 1].content : undefined)
+                    )}
                     onRegenerate={handleRegenerate}
                     onFeedback={handleFeedback}
                     onOpenFeedback={handleOpenFeedback}
@@ -2069,10 +2071,17 @@ const AssistantMessageItem = React.memo(
 
       const isStreaming = message.status === "streaming";
       const isError = message.status === "error";
-      const hasContent = Boolean(message.content && message.content.trim().length > 0);
+      // The report export includes its own metadata. In chat the audit card already shows it.
+      const displayContent = message.inspectionJob
+        ? message.content.replace(
+            /^# Repository Inspection: [^\n]+\n+(?:- \*\*(?:Branch|Commit|Inspection Job Status):\*\* [^\n]+\n+)*(?:Starting durable repository inspection\.\.\.)?/,
+            ""
+          )
+        : message.content;
+      const hasContent = Boolean(displayContent?.trim());
       const hasCandidates = Boolean(message.repoCandidates && message.repoCandidates.length > 0);
       const hasInspectionJob = Boolean(message.inspectionJob);
-      const useCardSurface = isError || hasInspectionJob || hasCandidates;
+      const useCardSurface = hasCandidates && !hasInspectionJob;
 
       return (
         <div
@@ -2116,28 +2125,16 @@ const AssistantMessageItem = React.memo(
               <div
                 ref={contentRef}
                 className={`chat-message-content select-text min-w-0 w-full max-w-full ${
-                  isError
+                  isError && !hasInspectionJob
                     ? "px-3.5 py-3 sm:px-4 sm:py-3.5 rounded-2xl rounded-tl-sm text-[14.5px] md:text-[15.25px] leading-[1.65] bg-red-950/20 text-neutral-200 border border-red-500/30"
                     : useCardSurface
                     ? "px-3 py-2.5 sm:px-4 sm:py-3 md:px-4 md:py-3.5 lg:px-5 lg:py-4 rounded-2xl rounded-tl-sm text-[14.5px] md:text-[15.25px] leading-[1.65] md:leading-[1.68] bg-[#0B0B0D]/90 text-neutral-200 border border-white/[0.11]"
                     : "pt-0.5 text-[15px] md:text-[15.5px] leading-[1.7] text-neutral-100"
                 }`}
               >
-                {message.repoMeta && (
-                  <div
-                    data-ask-nexarion-ignore="true"
-                    className="mb-2.5 pb-2 border-b border-white/10 flex flex-wrap items-center gap-2 text-[11px] font-mono text-neutral-400"
-                  >
-                    <GithubIcon className="w-3.5 h-3.5 text-white flex-shrink-0" />
-                    <span className="text-white font-medium">{message.repoMeta.repository}</span>
-                    <span className="px-1.5 py-0.5 rounded bg-white/5 border border-white/10 text-neutral-300">
-                      {message.repoMeta.branch}
-                    </span>
-                    {message.repoMeta.commit_sha && (
-                      <span className="text-neutral-500">
-                        @{message.repoMeta.commit_sha.slice(0, 7)}
-                      </span>
-                    )}
+                {message.repoMeta && !hasInspectionJob && (
+                  <div className="mb-3">
+                    <RepositoryHeading {...message.repoMeta} />
                   </div>
                 )}
 
@@ -2158,8 +2155,8 @@ const AssistantMessageItem = React.memo(
                     data-message-id={message.id}
                     className="min-w-0 w-full max-w-full"
                   >
-                    <MarkdownContent content={message.content} isStreaming={isStreaming} />
-                    {isStreaming && (
+                    <MarkdownContent content={displayContent} isStreaming={isStreaming} />
+                    {isStreaming && !hasInspectionJob && (
                       <span className="inline-block w-1.5 h-3.5 bg-white/80 ml-0.5 align-middle animate-pulse" />
                     )}
                   </div>
@@ -2176,22 +2173,22 @@ const AssistantMessageItem = React.memo(
                         type="button"
                         disabled={isGenerating}
                         onClick={() => onSelectRepoCandidate(repo)}
-                        className="flex flex-col items-start min-w-0 max-w-full p-2.5 rounded-xl bg-white/[0.04] hover:bg-white/10 border border-white/15 hover:border-white/30 text-left transition-all cursor-pointer disabled:opacity-50"
+                        className="flex flex-col items-start min-w-0 max-w-full p-3 rounded-xl bg-white/[0.03] hover:bg-white/[0.08] border border-white/10 hover:border-white/25 text-left transition-colors cursor-pointer disabled:opacity-50"
                       >
                         <div className="w-full flex items-center justify-between gap-2">
-                          <span className="text-xs font-semibold text-white truncate">
+                          <span className="text-sm font-medium text-white [overflow-wrap:anywhere]">
                             {repo.full_name}
                           </span>
-                          <span className="px-1.5 py-0.5 rounded text-[10px] font-mono bg-white/10 text-neutral-300 flex-shrink-0">
+                          <span className="text-xs text-neutral-400 flex-shrink-0">
                             {repo.private ? "Private" : "Public"}
                           </span>
                         </div>
                         {repo.description && (
-                          <span className="text-[11px] text-neutral-400 line-clamp-1 mt-1">
+                          <span className="text-[13px] text-neutral-400 line-clamp-2 mt-1">
                             {repo.description}
                           </span>
                         )}
-                        <div className="flex items-center gap-2 mt-1.5 text-[10px] font-mono text-neutral-500">
+                        <div className="flex flex-wrap items-center gap-2 mt-1.5 text-xs text-neutral-400 [overflow-wrap:anywhere]">
                           <span>{repo.default_branch}</span>
                           {repo.language && <span>• {repo.language}</span>}
                         </div>
@@ -2200,7 +2197,7 @@ const AssistantMessageItem = React.memo(
                   </div>
                 )}
 
-                {isError && (
+                {isError && !hasInspectionJob && (
                   <div
                     data-ask-nexarion-ignore="true"
                     className={`${
@@ -2227,9 +2224,9 @@ const AssistantMessageItem = React.memo(
                   </div>
                 )}
 
-                <div
+                {(!isStreaming || (!hasInspectionJob && !message.repoMeta)) && <div
                   data-ask-nexarion-ignore="true"
-                  className="mt-2.5 flex items-center justify-between text-[11px] text-neutral-500 font-mono select-none"
+                  className="mt-2 flex items-center justify-between text-xs text-neutral-500 select-none"
                 >
                   {isStreaming ? (
                     <span className="flex items-center gap-1.5 text-neutral-400">
@@ -2251,7 +2248,7 @@ const AssistantMessageItem = React.memo(
                       minute: "2-digit",
                     })}
                   </span>
-                </div>
+                </div>}
               </div>
             )}
 

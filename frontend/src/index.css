@@ -2,6 +2,16 @@
 @tailwind components;
 @tailwind utilities;
 
+@media (prefers-reduced-motion: no-preference) {
+  @keyframes audit-sweep {
+    from { transform: translateX(-100%); }
+    to { transform: translateX(300%); }
+  }
+  .audit-indeterminate {
+    animation: audit-sweep 1.8s ease-in-out infinite;
+  }
+}
+
 :root {
 
   --sidebar-width: 240px;
