@@ -109,11 +109,11 @@ export function getEmotionGeometrySpec(emotion: MascotEmotion): EmotionGeometryS
     case "amused":
       return {
         ...getEmotionGeometrySpec("happy"),
-        headTransform: "rotate(5deg) translateY(-2px)",
-        earsTransform: "scaleY(1.06)",
-        leftEyeScaleY: 1, leftEyeRotateDeg: 0,
-        rightEyeScaleY: 1, rightEyeRotateDeg: 0,
-        leftVibrissaRotateDeg: 9, rightVibrissaRotateDeg: -9,
+        headTransform: "rotate(3deg) translateY(-2px)",
+        earsTransform: "scaleY(1.03)",
+        leftEyeScaleY: 0.76, leftEyeRotateDeg: -4,
+        rightEyeScaleY: 0.76, rightEyeRotateDeg: 4,
+        leftVibrissaRotateDeg: 5, rightVibrissaRotateDeg: -5,
       };
     case "winking":
       return {
@@ -446,9 +446,52 @@ export function useNexarionEmotion(store: EmotionStore = sharedNexarionEmotionSt
   );
 }
 
+// Keep ambient gestures local to the welcome screen. They must never count as
+// user activity, postpone sleep, or affect the next assistant message.
+const WELCOME_GESTURES = ["happy", "curious", "winking", "bashful"] as const;
+const FIRST_GESTURE_DELAY_MS = 7_000;
+const GESTURE_HOLD_MS = 2_400;
+const GESTURE_REST_MS = 12_000;
+
+function useWelcomeGesture(enabled: boolean) {
+  const [gesture, setGesture] = useState<MascotEmotion | null>(null);
+  const nextGesture = useRef(0);
+  useEffect(() => {
+    if (!enabled) {
+      setGesture(null);
+      return;
+    }
+    const motion = window.matchMedia?.("(prefers-reduced-motion: reduce)");
+    let timer: ReturnType<typeof setTimeout>;
+    const play = () => {
+      setGesture(WELCOME_GESTURES[nextGesture.current]);
+      nextGesture.current = (nextGesture.current + 1) % WELCOME_GESTURES.length;
+      timer = setTimeout(() => {
+        setGesture(null);
+        timer = setTimeout(play, GESTURE_REST_MS);
+      }, GESTURE_HOLD_MS);
+    };
+    const sync = () => {
+      clearTimeout(timer);
+      setGesture(null);
+      if (!document.hidden && !motion?.matches) timer = setTimeout(play, FIRST_GESTURE_DELAY_MS);
+    };
+    sync();
+    document.addEventListener("visibilitychange", sync);
+    motion?.addEventListener?.("change", sync);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", sync);
+      motion?.removeEventListener?.("change", sync);
+    };
+  }, [enabled]);
+  return enabled ? gesture : null;
+}
+
 export interface NexarionMascotProps {
   emotion?: MascotEmotion;
   useLiveStore?: boolean;
+  welcomeReactions?: boolean;
   store?: EmotionStore;
   size?: number;
   className?: string;
@@ -463,6 +506,7 @@ export const NexarionMascot: React.FC<NexarionMascotProps> = React.memo(
   ({
     emotion: controlledEmotion,
     useLiveStore = false,
+    welcomeReactions = false,
     store = sharedNexarionEmotionStore,
     size,
     className = "",
@@ -471,8 +515,11 @@ export const NexarionMascot: React.FC<NexarionMascotProps> = React.memo(
     onClick,
   }) => {
     const storeEmotion = useNexarionEmotion(store);
+    const gesture = useWelcomeGesture(
+      welcomeReactions && interactive && useLiveStore && !controlledEmotion && storeEmotion === "neutral",
+    );
     const activeEmotion: MascotEmotion =
-      controlledEmotion ?? (useLiveStore ? storeEmotion : "neutral");
+      controlledEmotion ?? gesture ?? (useLiveStore ? storeEmotion : "neutral");
 
     const rawClipId = useId();
     const safeClipId = rawClipId.replace(/[^a-zA-Z0-9_-]/g, "");
@@ -749,7 +796,7 @@ export const NexarionMascot: React.FC<NexarionMascotProps> = React.memo(
           if (!isHoveredRef.current) {
             beginTrackingRetreat();
           }
-        }, 18000);
+        }, welcomeReactions ? 5_000 : 18_000);
       };
 
       const handleDocMouseLeave = () => {
@@ -862,7 +909,7 @@ export const NexarionMascot: React.FC<NexarionMascotProps> = React.memo(
         controller.destroy();
         controllerRef.current = null;
       };
-    }, [applySpringTransformsToDom, beginTrackingRetreat, ensureSpringLoop, interactive, store, useLiveStore]);
+    }, [applySpringTransformsToDom, beginTrackingRetreat, ensureSpringLoop, interactive, store, useLiveStore, welcomeReactions]);
 
     useEffect(() => {
       const prevEmotion = prevEmotionRef.current;
@@ -1098,6 +1145,8 @@ export const NexarionMascot: React.FC<NexarionMascotProps> = React.memo(
         ref={rootRef}
         data-testid="nexarion-mascot"
         data-emotion={activeEmotion}
+        data-welcome={welcomeReactions || undefined}
+        data-welcome-gesture={gesture ?? undefined}
         data-interactive={interactive ? "true" : "false"}
         data-blinking={animSnapshot.isBlinking ? "true" : "false"}
         data-tracking={isTrackingPointer ? "true" : "false"}
@@ -1271,7 +1320,7 @@ export const NexarionMascot: React.FC<NexarionMascotProps> = React.memo(
                   </g>
                 </g>
 
-                {activeEmotion === "bashful" && (
+                {activeEmotion === "bashful" && !gesture && (
                   <g data-mascot-cue="blush" className="nx-fox-blush" aria-hidden="true"
                     stroke="currentColor" strokeWidth="2.8" strokeLinecap="round">
                     <path d="M26 69l-2 4m7-3-2 4m7-2-2 4M75 69l-2 4m-3-3-2 4m-3-2-2 4" />
@@ -1290,8 +1339,7 @@ export const NexarionMascot: React.FC<NexarionMascotProps> = React.memo(
                   >
                     <g className="nx-mascot-eye-anim">
                       <g transform={`translate(${-LEFT_EYE_CENTER.x} ${-LEFT_EYE_CENTER.y})`}>
-                        <path d={NEXARION_LEFT_EYE_PATH} fill="currentColor" opacity={activeEmotion === "amused" ? 0 : 1} />
-                        {activeEmotion === "amused" && <path d="M27 67Q34 55 42 67" stroke="currentColor" strokeWidth="4" strokeLinecap="round" />}
+                        <path d={NEXARION_LEFT_EYE_PATH} fill="currentColor" />
                       </g>
                     </g>
                   </g>
@@ -1310,8 +1358,7 @@ export const NexarionMascot: React.FC<NexarionMascotProps> = React.memo(
                   >
                     <g className="nx-mascot-eye-anim">
                       <g transform={`translate(${-RIGHT_EYE_CENTER.x} ${-RIGHT_EYE_CENTER.y})`}>
-                        <path d={NEXARION_RIGHT_EYE_PATH} fill="currentColor" opacity={activeEmotion === "amused" ? 0 : 1} />
-                        {activeEmotion === "amused" && <path d="M58 67Q66 55 73 67" stroke="currentColor" strokeWidth="4" strokeLinecap="round" />}
+                        <path d={NEXARION_RIGHT_EYE_PATH} fill="currentColor" />
                       </g>
                     </g>
                   </g>
@@ -1336,7 +1383,7 @@ export const NexarionMascot: React.FC<NexarionMascotProps> = React.memo(
             <path data-mascot-cue="heart" className="nx-fox-heart" aria-hidden="true"
               fill="currentColor" d="M50 20 41 11C34 3 45-4 50 4 55-4 66 3 59 11Z" />
           )}
-          {(activeEmotion === "inspired" || activeEmotion === "winking") && (
+          {(activeEmotion === "inspired" || (activeEmotion === "winking" && !gesture)) && (
             <g data-mascot-cue="sparkle" fill="currentColor" aria-hidden="true">
               <path className="nx-fox-star" d="M91 16Q92 27 101 28 92 29 91 40 90 29 81 28 90 27 91 16Z" />
               {activeEmotion === "inspired" && (

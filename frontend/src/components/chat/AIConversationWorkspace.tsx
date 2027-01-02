@@ -1230,6 +1230,7 @@ export const AIConversationWorkspace: React.FC<AIConversationWorkspaceProps> = R
             >
               <NexarionMascot
                 useLiveStore={true}
+                welcomeReactions
                 className="w-11 h-11 sm:w-14 sm:h-14 text-white"
               />
             </div>

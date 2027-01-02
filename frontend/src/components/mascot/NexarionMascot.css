@@ -108,13 +108,13 @@
     transform: translateY(0px) rotate(0deg);
   }
   25% {
-    transform: translateY(-2.2px) rotate(-2.2deg);
+    transform: translateY(-0.7px) rotate(-0.7deg);
   }
   50% {
-    transform: translateY(-3.2px) rotate(0.4deg);
+    transform: translateY(-1.4px) rotate(0deg);
   }
   75% {
-    transform: translateY(-1.8px) rotate(2.4deg);
+    transform: translateY(-0.7px) rotate(0.7deg);
   }
 }
 
@@ -304,7 +304,7 @@
 .nx-mascot-root[data-interactive="true"][data-emotion="neutral"] .nx-mascot-motion-shell,
 .nx-mascot-root[data-interactive="true"][data-emotion="curious"] .nx-mascot-motion-shell,
 .nx-mascot-root[data-interactive="true"][data-emotion="welcoming"] .nx-mascot-motion-shell {
-  animation: nxMascotIdleFloat 5.4s ease-in-out infinite;
+  animation: nxMascotIdleFloat 12s ease-in-out infinite;
 }
 
 .nx-mascot-root[data-interactive="true"][data-tracking="true"][data-emotion="neutral"] .nx-mascot-motion-shell,
@@ -347,15 +347,15 @@
 
 .nx-mascot-root[data-interactive="true"][data-emotion="sleeping"] .nx-mascot-motion-shell,
 .nx-mascot-root[data-interactive="true"][data-emotion="sleepy"] .nx-mascot-motion-shell {
-  animation: nxMascotSleepDrift 4.6s ease-in-out infinite;
+  animation: nxMascotSleepDrift 8s ease-in-out infinite;
 }
 
 .nx-mascot-root[data-interactive="true"][data-emotion="neutral"] .nx-mascot-vibrissa-anim--left {
-  animation: nxMascotWhiskerIdleL 9.5s ease-in-out infinite;
+  animation: nxMascotWhiskerIdleL 18s ease-in-out infinite;
 }
 
 .nx-mascot-root[data-interactive="true"][data-emotion="neutral"] .nx-mascot-vibrissa-anim--right {
-  animation: nxMascotWhiskerIdleR 9.5s ease-in-out infinite;
+  animation: nxMascotWhiskerIdleR 18s ease-in-out infinite;
 }
 
 .nx-mascot-root[data-interactive="true"][data-emotion="thinking"] .nx-mascot-vibrissa-anim--left,
@@ -542,12 +542,12 @@
 
 .nx-mascot-root[data-interactive="true"][data-emotion="neutral"] .nx-mascot-ear-anim--left,
 .nx-mascot-root[data-interactive="true"][data-emotion="welcoming"] .nx-mascot-ear-anim--left {
-  animation: nxMascotEarIdleL 11s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+  animation: nxMascotEarIdleL 19s ease-in-out infinite;
 }
 
 .nx-mascot-root[data-interactive="true"][data-emotion="neutral"] .nx-mascot-ear-anim--right,
 .nx-mascot-root[data-interactive="true"][data-emotion="welcoming"] .nx-mascot-ear-anim--right {
-  animation: nxMascotEarIdleR 14.5s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+  animation: nxMascotEarIdleR 24s ease-in-out infinite;
 }
 
 .nx-mascot-root[data-interactive="true"][data-emotion="curious"] .nx-mascot-ear-anim--left,
@@ -655,11 +655,11 @@
 .nx-mascot-root[data-interactive="true"][data-emotion="curious"] .nx-mascot-muzzle,
 .nx-mascot-root[data-interactive="true"][data-emotion="attentive"] .nx-mascot-muzzle,
 .nx-mascot-root[data-interactive="true"][data-emotion="investigating"] .nx-mascot-muzzle {
-  animation: nxMascotMuzzleSniff 1.5s ease-in-out infinite;
+  animation: nxMascotMuzzleSniff 3.6s ease-in-out infinite;
 }
 
 .nx-mascot-root[data-interactive="true"][data-emotion="sleeping"] .nx-mascot-muzzle {
-  animation: nxMascotSleepBreath 4.6s ease-in-out infinite;
+  animation: nxMascotSleepBreath 8s ease-in-out infinite;
 }
 
 @keyframes nxMascotZzzFloat {
@@ -691,7 +691,7 @@
   opacity: 0;
   transform-box: fill-box;
   transform-origin: center;
-  animation: nxMascotZzzFloat 3.2s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+  animation: nxMascotZzzFloat 6s ease-in-out infinite;
 }
 
 .nx-mascot-z--1 {
@@ -699,15 +699,15 @@
 }
 
 .nx-mascot-z--2 {
-  animation-delay: 0.8s;
+  animation-delay: 1.5s;
 }
 
 .nx-mascot-z--3 {
-  animation-delay: 1.6s;
+  animation-delay: 3s;
 }
 
 .nx-mascot-z--4 {
-  animation-delay: 2.4s;
+  animation-delay: 4.5s;
 }
 
 @keyframes nxMascotThoughtWave {
@@ -788,6 +788,24 @@
 
 /* Animate the outer shell independently of the pointer tracking transforms. */
 @media (prefers-reduced-motion: no-preference) {
+  /* A single ear perk or head tilt, without the layered celebration effects. */
+  @keyframes nxFoxPerk {
+    0%, 100% { transform: rotate(0); }
+    45% { transform: rotate(5deg); }
+  }
+  .nx-mascot-root[data-welcome="true"] :is(.nx-mascot-head, .nx-mascot-ears, .nx-mascot-vibrissa) {
+    transition-duration: 600ms;
+    transition-timing-function: ease-in-out;
+  }
+  .nx-mascot-root[data-welcome="true"][data-welcome-gesture][data-interactive="true"] :is(
+    .nx-mascot-motion-shell, .nx-mascot-ear-anim--left, .nx-mascot-ear-anim--right,
+    .nx-mascot-vibrissa-anim--left, .nx-mascot-vibrissa-anim--right, .nx-mascot-muzzle
+  ) {
+    animation: none;
+  }
+  .nx-mascot-root[data-welcome="true"][data-interactive="true"][data-welcome-gesture="happy"] .nx-mascot-ear-anim--right {
+    animation: nxFoxPerk 1.8s ease-in-out 250ms;
+  }
   @keyframes nxFoxScout {
     0%, 100% { transform: rotate(0); }
     20%, 35% { transform: translateX(-2%) rotate(-6deg); }
