@@ -43,8 +43,8 @@ import {
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ALL_EMOTIONS = [...ALL_MASCOT_EMOTIONS];
 
-test("NexarionMascot renders all 20 emotions with exact fox SVG geometry and strictly transparent background", () => {
-  assert.equal(ALL_EMOTIONS.length, 20, "Includes all 20 core + coding/audit emotions");
+test("NexarionMascot renders all 27 emotions with exact fox SVG geometry and strictly transparent background", () => {
+  assert.equal(ALL_EMOTIONS.length, 27, "Includes core, conversational and repository reactions");
   const renderedTransforms = new Set();
 
   for (const emotion of ALL_EMOTIONS) {

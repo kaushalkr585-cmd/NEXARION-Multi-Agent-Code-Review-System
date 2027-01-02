@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useId, useLayoutEffect, useRef, useState
 
 const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
 import {
+  MASCOT_EMOTION_LABELS,
   sharedNexarionEmotionStore,
   type EmotionStore,
   type MascotEmotion,
@@ -64,6 +65,64 @@ export interface EmotionGeometrySpec {
 
 export function getEmotionGeometrySpec(emotion: MascotEmotion): EmotionGeometrySpec {
   switch (emotion) {
+    case "exploring":
+      return {
+        ...getEmotionGeometrySpec("curious"),
+        headTransform: "rotate(3deg) translateY(-1px)",
+        earsTransform: "rotate(-3deg) translateY(-1.5px) scaleY(1.06)",
+        leftEyeScaleX: 1.19, leftEyeScaleY: 1.36, leftEyeRotateDeg: -10,
+        rightEyeScaleX: 1.12, rightEyeScaleY: 1.18, rightEyeRotateDeg: 8,
+      };
+    case "determined":
+      return {
+        ...getEmotionGeometrySpec("focused"),
+        headTransform: "translateY(1.6px) scale(1.045)",
+        earsTransform: "translateY(2px) scaleY(0.91)",
+        leftEyeScaleX: 1.23, leftEyeScaleY: 0.74, leftEyeRotateDeg: 11,
+        rightEyeScaleX: 1.23, rightEyeScaleY: 0.74, rightEyeRotateDeg: -11,
+        leftVibrissaRotateDeg: -6, rightVibrissaRotateDeg: 6,
+      };
+    case "inspired":
+      return {
+        ...getEmotionGeometrySpec("excited"),
+        headTransform: "rotate(-4deg) translateY(-2px)",
+        earsTransform: "translateY(-2px) scaleY(1.08)",
+        leftEyeScaleY: 1.55, leftEyeRotateDeg: -14,
+        rightEyeScaleY: 1.55, rightEyeRotateDeg: 14,
+      };
+    case "grateful":
+      return {
+        ...getEmotionGeometrySpec("happy"),
+        headTransform: "translateY(1.6px) rotate(2deg)",
+        earsTransform: "translateY(1px) scaleY(0.94)",
+        leftEyeScaleY: 0.38, leftEyeRotateDeg: -20,
+        rightEyeScaleY: 0.38, rightEyeRotateDeg: 20,
+      };
+    case "bashful":
+      return {
+        ...getEmotionGeometrySpec("happy"),
+        headTransform: "translateY(2.6px) rotate(-9deg) scale(0.96)",
+        earsTransform: "translateY(2.3px) scaleY(0.9)",
+        leftEyeScaleY: 0.51, leftEyeRotateDeg: -17,
+        rightEyeScaleY: 0.58, rightEyeRotateDeg: 17,
+      };
+    case "amused":
+      return {
+        ...getEmotionGeometrySpec("happy"),
+        headTransform: "rotate(5deg) translateY(-2px)",
+        earsTransform: "scaleY(1.06)",
+        leftEyeScaleY: 1, leftEyeRotateDeg: 0,
+        rightEyeScaleY: 1, rightEyeRotateDeg: 0,
+        leftVibrissaRotateDeg: 9, rightVibrissaRotateDeg: -9,
+      };
+    case "winking":
+      return {
+        ...getEmotionGeometrySpec("playful"),
+        headTransform: "rotate(-7deg) translateY(-1px)",
+        leftEyeScaleY: 1.3, leftEyeRotateDeg: -6,
+        rightEyeScaleY: 0.22, rightEyeRotateDeg: 16,
+        leftVibrissaRotateDeg: 3, rightVibrissaRotateDeg: -8,
+      };
     case "happy":
       return {
         headTransform: "translateY(-1.8px)",
@@ -820,7 +879,9 @@ export const NexarionMascot: React.FC<NexarionMascotProps> = React.memo(
         }, 480);
       }
       if (
-        (activeEmotion === "thinking" ||
+        (activeEmotion === "exploring" ||
+          activeEmotion === "determined" ||
+          activeEmotion === "thinking" ||
           activeEmotion === "focused" ||
           activeEmotion === "attentive" ||
           activeEmotion === "investigating") &&
@@ -1050,8 +1111,8 @@ export const NexarionMascot: React.FC<NexarionMascotProps> = React.memo(
         onKeyDown={isClickable ? handleKeyDown : undefined}
         tabIndex={isClickable ? 0 : undefined}
         role={isClickable ? "button" : "img"}
-        aria-label={`${ariaLabel} (${activeEmotion})`}
-        title={`${ariaLabel} • ${activeEmotion}`}
+        aria-label={`${ariaLabel} (${MASCOT_EMOTION_LABELS[activeEmotion]})`}
+        title={`${ariaLabel} • ${MASCOT_EMOTION_LABELS[activeEmotion]}${isClickable ? " · Tap to play" : ""}`}
         style={{
           ...(size ? { width: size, height: size } : undefined),
           background: "transparent",
@@ -1210,6 +1271,12 @@ export const NexarionMascot: React.FC<NexarionMascotProps> = React.memo(
                   </g>
                 </g>
 
+                {activeEmotion === "bashful" && (
+                  <g data-mascot-cue="blush" className="nx-fox-blush" aria-hidden="true"
+                    stroke="currentColor" strokeWidth="2.8" strokeLinecap="round">
+                    <path d="M26 69l-2 4m7-3-2 4m7-2-2 4M75 69l-2 4m-3-3-2 4m-3-2-2 4" />
+                  </g>
+                )}
                 {/* Independent Left Eye Layer */}
                 <g transform={`translate(${LEFT_EYE_CENTER.x} ${LEFT_EYE_CENTER.y})`}>
                   <g
@@ -1223,7 +1290,8 @@ export const NexarionMascot: React.FC<NexarionMascotProps> = React.memo(
                   >
                     <g className="nx-mascot-eye-anim">
                       <g transform={`translate(${-LEFT_EYE_CENTER.x} ${-LEFT_EYE_CENTER.y})`}>
-                        <path d={NEXARION_LEFT_EYE_PATH} fill="currentColor" />
+                        <path d={NEXARION_LEFT_EYE_PATH} fill="currentColor" opacity={activeEmotion === "amused" ? 0 : 1} />
+                        {activeEmotion === "amused" && <path d="M27 67Q34 55 42 67" stroke="currentColor" strokeWidth="4" strokeLinecap="round" />}
                       </g>
                     </g>
                   </g>
@@ -1242,7 +1310,8 @@ export const NexarionMascot: React.FC<NexarionMascotProps> = React.memo(
                   >
                     <g className="nx-mascot-eye-anim">
                       <g transform={`translate(${-RIGHT_EYE_CENTER.x} ${-RIGHT_EYE_CENTER.y})`}>
-                        <path d={NEXARION_RIGHT_EYE_PATH} fill="currentColor" />
+                        <path d={NEXARION_RIGHT_EYE_PATH} fill="currentColor" opacity={activeEmotion === "amused" ? 0 : 1} />
+                        {activeEmotion === "amused" && <path d="M58 67Q66 55 73 67" stroke="currentColor" strokeWidth="4" strokeLinecap="round" />}
                       </g>
                     </g>
                   </g>
@@ -1250,6 +1319,31 @@ export const NexarionMascot: React.FC<NexarionMascotProps> = React.memo(
               </g>
             </g>
           </g>
+          {activeEmotion === "exploring" && (
+            <g data-mascot-cue="search" className="nx-fox-search" aria-hidden="true"
+              stroke="currentColor" strokeWidth="3.5" strokeLinecap="round">
+              <circle cx="48" cy="9" r="7" />
+              <path d="m53 14 6 6" />
+            </g>
+          )}
+          {activeEmotion === "determined" && (
+            <g data-mascot-cue="resolve" className="nx-fox-resolve" aria-hidden="true"
+              stroke="currentColor" strokeWidth="3.5" strokeLinecap="round">
+              <path d="m3 33 5 5M1 45h6m90-12-5 5m7 7h-6" />
+            </g>
+          )}
+          {activeEmotion === "grateful" && (
+            <path data-mascot-cue="heart" className="nx-fox-heart" aria-hidden="true"
+              fill="currentColor" d="M50 20 41 11C34 3 45-4 50 4 55-4 66 3 59 11Z" />
+          )}
+          {(activeEmotion === "inspired" || activeEmotion === "winking") && (
+            <g data-mascot-cue="sparkle" fill="currentColor" aria-hidden="true">
+              <path className="nx-fox-star" d="M91 16Q92 27 101 28 92 29 91 40 90 29 81 28 90 27 91 16Z" />
+              {activeEmotion === "inspired" && (
+                <path className="nx-fox-star nx-fox-star--small" d="M8 33Q9 41 15 42 9 43 8 51 7 43 1 42 7 41 8 33Z" />
+              )}
+            </g>
+          )}
           {(activeEmotion === "thinking" ||
             activeEmotion === "focused" ||
             activeEmotion === "attentive" ||

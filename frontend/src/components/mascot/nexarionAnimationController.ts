@@ -350,6 +350,8 @@ export function computePointerSpeedPxPerMs(
 
 export function getBlinkProfileForEmotion(emotion: MascotEmotion): BlinkProfile {
   switch (emotion) {
+    case "amused":
+    case "winking":
     case "sleeping":
       return {
         enabled: false,
@@ -368,6 +370,7 @@ export function getBlinkProfileForEmotion(emotion: MascotEmotion): BlinkProfile 
         doubleBlinkChance: 0.05,
         doubleBlinkGapMs: 240,
       };
+    case "determined":
     case "thinking":
     case "focused":
     case "investigating":
@@ -379,6 +382,7 @@ export function getBlinkProfileForEmotion(emotion: MascotEmotion): BlinkProfile 
         doubleBlinkChance: 0.1,
         doubleBlinkGapMs: 185,
       };
+    case "inspired":
     case "excited":
     case "proud":
     case "playful":
@@ -399,6 +403,7 @@ export function getBlinkProfileForEmotion(emotion: MascotEmotion): BlinkProfile 
         doubleBlinkChance: 0.08,
         doubleBlinkGapMs: 150,
       };
+    case "exploring":
     case "curious":
     case "attentive":
     case "welcoming":
@@ -440,6 +445,8 @@ export function getBlinkProfileForEmotion(emotion: MascotEmotion): BlinkProfile 
         doubleBlinkChance: 0.08,
         doubleBlinkGapMs: 190,
       };
+    case "grateful":
+    case "bashful":
     case "happy":
       return {
         enabled: true,
@@ -464,6 +471,14 @@ export function getBlinkProfileForEmotion(emotion: MascotEmotion): BlinkProfile 
 
 export function getEyeSaccadeCandidates(emotion: MascotEmotion): EyeOffset[] {
   switch (emotion) {
+    case "exploring":
+      return [{ x: 0, y: -0.4 }, { x: -2.5, y: 0.8 }, { x: 2.5, y: -1.2 }];
+    case "bashful":
+      return [{ x: 2.2, y: 1.6 }, { x: -1.5, y: 1.2 }];
+    case "inspired":
+      return [{ x: 1.6, y: -2 }, { x: 0, y: -0.8 }];
+    case "determined":
+      return [{ x: 0, y: 0.3 }, { x: -1, y: 0.8 }, { x: 1, y: 0.8 }];
     case "thinking":
       return [
         { x: -2.6, y: -0.9 },
@@ -541,6 +556,13 @@ export function getEyeSaccadeCandidates(emotion: MascotEmotion): EyeOffset[] {
 
 export function getSaccadeIntervalMs(emotion: MascotEmotion): number {
   switch (emotion) {
+    case "exploring":
+      return 850;
+    case "bashful":
+    case "inspired":
+      return 1300;
+    case "determined":
+      return 1750;
     case "thinking":
       return 2600;
     case "excited":

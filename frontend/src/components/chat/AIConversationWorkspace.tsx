@@ -555,7 +555,9 @@ export const AIConversationWorkspace: React.FC<AIConversationWorkspaceProps> = R
       if (!wasSending && !wasJustSubmittedRef.current && messages.some((m) => m.status === "error")) {
         wasRetryingRef.current = true;
       }
-      if (generationState === "reviewing") {
+      const job = messages[messages.length - 1]?.inspectionJob;
+      const stage = job?.status === "RUNNING" ? job.current_stage : undefined;
+      if (generationState === "reviewing" && !stage) {
         sharedNexarionEmotionStore.dispatch({
           type: "TOOL_EXECUTION_START",
           toolName: liveStatusDetail || (diffContext ? "diff" : "security"),
@@ -564,6 +566,15 @@ export const AIConversationWorkspace: React.FC<AIConversationWorkspaceProps> = R
         sharedNexarionEmotionStore.dispatch({
           type: "GENERATION_PROGRESS",
           state: generationState === "idle" ? "thinking" : generationState,
+          activity: stage === "discovery" || stage === "retrieval"
+            ? "exploring"
+            : stage === "inspection" || stage === "agent_analysis" || stage === "evidence_validation"
+            ? "investigating"
+            : !job && /finding the main folders|exploring (?:the )?repository/i.test(liveStatusDetail ?? "")
+            ? "exploring"
+            : wasRetryingRef.current && generationState !== "streaming"
+            ? "determined"
+            : undefined,
         });
       }
       return;
@@ -573,12 +584,13 @@ export const AIConversationWorkspace: React.FC<AIConversationWorkspaceProps> = R
       const latestMsg = messages.length > 0 ? messages[messages.length - 1] : null;
       const wasRetry = wasRetryingRef.current;
       wasRetryingRef.current = false;
-      if (generationState === "error" || latestMsg?.status === "error") {
+      const jobStatus = latestMsg?.inspectionJob?.status;
+      if (generationState === "error" || latestMsg?.status === "error" || jobStatus === "FAILED" || jobStatus === "PARTIAL") {
         sharedNexarionEmotionStore.dispatch({
           type: "GENERATION_ERROR",
           errorMessage: latestMsg?.error,
         });
-      } else if (generationState === "cancelled") {
+      } else if (generationState === "cancelled" || jobStatus === "CANCELLED") {
         sharedNexarionEmotionStore.dispatch({ type: "GENERATION_CANCELLED" });
       } else if (latestMsg && latestMsg.role === "assistant" && latestMsg.content?.trim()) {
         if (wasRetry) {
@@ -587,9 +599,12 @@ export const AIConversationWorkspace: React.FC<AIConversationWorkspaceProps> = R
           sharedNexarionEmotionStore.dispatch({
             type: "GENERATION_COMPLETED",
             message: latestMsg,
+            prompt: messages[messages.length - 2]?.role === "user" ? messages[messages.length - 2].content : undefined,
             generationType,
           });
         }
+      } else {
+        sharedNexarionEmotionStore.dispatch({ type: "GENERATION_CANCELLED" });
       }
     }
   }, [diffContext, generationState, generationType, isSending, liveStatusDetail, messages]);

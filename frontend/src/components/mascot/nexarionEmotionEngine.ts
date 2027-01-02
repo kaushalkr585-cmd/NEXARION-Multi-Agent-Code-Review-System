@@ -20,6 +20,13 @@ export type MascotEmotion =
   | "playful"
   | "proud"
   | "welcoming"
+  | "exploring"
+  | "determined"
+  | "inspired"
+  | "grateful"
+  | "bashful"
+  | "amused"
+  | "winking"
   | "sad";
 
 export const ALL_MASCOT_EMOTIONS: readonly MascotEmotion[] = [
@@ -43,6 +50,13 @@ export const ALL_MASCOT_EMOTIONS: readonly MascotEmotion[] = [
   "sad",
   "sleepy",
   "sleeping",
+  "exploring",
+  "determined",
+  "inspired",
+  "grateful",
+  "bashful",
+  "amused",
+  "winking",
 ] as const;
 
 export const MASCOT_EMOTION_LABELS: Record<MascotEmotion, string> = {
@@ -66,6 +80,13 @@ export const MASCOT_EMOTION_LABELS: Record<MascotEmotion, string> = {
   sad: "Sad",
   sleepy: "Sleepy",
   sleeping: "Sleeping",
+  exploring: "Exploring",
+  determined: "Determined",
+  inspired: "Inspired",
+  grateful: "Grateful",
+  bashful: "Bashful",
+  amused: "Amused",
+  winking: "Winking",
 };
 
 export type MascotEvent =
@@ -77,8 +98,8 @@ export type MascotEvent =
   | { type: "USER_STOPPED_TYPING" }
   | { type: "USER_SENT"; text: string }
   | { type: "GENERATION_START"; generationType?: GenerationType }
-  | { type: "GENERATION_PROGRESS"; state: GenerationState }
-  | { type: "GENERATION_COMPLETED"; message?: Message | null; generationType?: GenerationType }
+  | { type: "GENERATION_PROGRESS"; state: GenerationState; activity?: "exploring" | "determined" | "investigating" }
+  | { type: "GENERATION_COMPLETED"; message?: Message | null; generationType?: GenerationType; prompt?: string }
   | { type: "GENERATION_ERROR"; errorMessage?: string }
   | { type: "GENERATION_CANCELLED" }
   | { type: "LONG_RUNNING_TASK" }
@@ -190,6 +211,13 @@ const TIER_RANK: Record<PriorityTier, number> = {
 };
 
 const EMOTION_TIER_DEFAULT: Record<MascotEmotion, PriorityTier> = {
+  exploring: "active_processing",
+  determined: "active_processing",
+  inspired: "task_completion",
+  grateful: "task_completion",
+  bashful: "user_feedback",
+  amused: "user_feedback",
+  winking: "user_feedback",
   concerned: "critical_error",
   disappointed: "critical_error",
   thinking: "active_processing",
@@ -225,6 +253,14 @@ const EXCITEMENT_RE =
 const POSITIVE_TONE_RE =
   /\b(thanks|thank\s+you|great\s+job|nice\s+work|helpful|perfect|looks\s+good|appreciate|cheers|cool|awesome)\b/i;
 
+// Only match direct reactions, so code, quoted feedback and long prompts don't set the tone.
+const THANKS_RE = /^(?:(?:oh|ok|okay|wow|great|nice)[,!\s]+)?(?:thanks(?:\s+a\s+lot)?|thank\s+(?:you|u)|thx|tysm|dhanyavaad|shukriya)\b/i;
+const PRAISE_RE = /^(?:nexarion[,!\s]+)?(?:you(?:'re|’re|\s+are)\s+(?:the\s+best|amazing|awesome|brilliant)|great\s+job|well\s+done|i\s+love\s+you|you\s+rock)\b/i;
+const LAUGH_RE = /^(?:ha(?:ha)+|lol|lmao|that['’]s hilarious|that was funny)\b|^(?:😂|🤣)/i;
+const CREATE_RE = /\b(?:brainstorm|ideas?\s+for|suggest\s+(?:some\s+)?ideas|design\s+(?:a|an|my)|get\s+creative|inspire\s+me)\b/i;
+const EXPLORE_RE = /\b(?:explore|browse|overview|tour|walk me through)\b/i;
+const REPAIR_RE = /^(?:please\s+)?(?:fix|debug|troubleshoot|retry|try again|help me fix)\b/i;
+
 const CURIOUS_TONE_RE =
   /(?:\?$|^(?:how|why|what|when|where|which|who|could|would|can|should|explain|tell\s+me|what\s+if|curious)\b)/i;
 
@@ -250,6 +286,14 @@ export function classifyConversationalEmotion(
   if (role === "user") {
     if (GENUINE_SADNESS_RE.test(trimmed)) return "sad";
     if (INVESTIGATION_TONE_RE.test(trimmed)) return "investigating";
+    if (REPAIR_RE.test(trimmed)) return "determined";
+    if (EXPLORE_RE.test(trimmed) && /\b(?:repo|repository|project|codebase|github)\b/i.test(trimmed)) return "exploring";
+    if (CREATE_RE.test(trimmed)) return "inspired";
+    if (trimmed.length <= 100 && !trimmed.includes("\n") && !hasTechnicalContext) {
+      if (THANKS_RE.test(trimmed)) return "grateful";
+      if (PRAISE_RE.test(trimmed)) return "bashful";
+      if (LAUGH_RE.test(trimmed)) return "amused";
+    }
     if (EXCITEMENT_RE.test(trimmed)) return "excited";
     if (POSITIVE_TONE_RE.test(trimmed)) return "happy";
     if (CURIOUS_TONE_RE.test(trimmed) || (hasTechnicalContext && trimmed.includes("?"))) {
@@ -331,7 +375,7 @@ function resolveDisplayedEmotion(state: EmotionEngineState, now: number): Mascot
 
   // 2. Active processing / thinking / focused / attentive / long-task sleepy
   if (isActiveProcessing(state)) {
-    if (state.isLongWaiting) return "sleepy";
+    if (state.isLongWaiting && !["investigating", "exploring", "determined"].includes(state.activeProcessingEmotion)) return "sleepy";
     return state.activeProcessingEmotion || "thinking";
   }
 
@@ -353,9 +397,7 @@ function resolveDisplayedEmotion(state: EmotionEngineState, now: number): Mascot
   }
 
   // 6. Idle / Typing / Conversational mood / Sleeping (still honor any active transient reaction)
-  if (state.isTyping && state.baseEmotion !== "sad" && state.baseEmotion !== "investigating") {
-    return "curious";
-  }
+  if (state.isTyping) return state.baseEmotion;
 
   if (activeTransient) {
     return activeTransient;
@@ -518,12 +560,8 @@ export function reduceEmotionState(
         lastInteractionAt: now,
         baseEmotion: isActiveProcessing(state)
           ? state.baseEmotion
-          : conversationalMood === "sad"
-          ? "sad"
-          : conversationalMood === "investigating"
-          ? "investigating"
           : hasText
-          ? "curious"
+          ? conversationalMood ?? "curious"
           : "neutral",
       };
       return { ...next, emotion: resolveDisplayedEmotion(next, now) };
@@ -540,8 +578,8 @@ export function reduceEmotionState(
 
     case "USER_SENT": {
       const conversationalMood = classifyConversationalEmotion(event.text, "user");
-      const nextProc =
-        conversationalMood === "investigating" ? "investigating" : "attentive";
+      const nextProc = conversationalMood === "investigating" || conversationalMood === "exploring" ||
+        conversationalMood === "determined" ? conversationalMood : "attentive";
       const next: EmotionEngineState = {
         ...state,
         isDrowsy: false,
@@ -672,11 +710,11 @@ export function reduceEmotionState(
         return { ...next, emotion: resolveDisplayedEmotion(next, now) };
       }
       const nextProcEmotion: MascotEmotion =
-        event.state === "streaming" || event.state === "finalizing"
+        event.activity ?? (event.state === "streaming" || event.state === "finalizing"
           ? "focused"
-          : state.activeProcessingEmotion === "investigating"
-          ? "investigating"
-          : "thinking";
+          : state.isGenerating && ["investigating", "exploring", "determined"].includes(state.activeProcessingEmotion)
+          ? state.activeProcessingEmotion
+          : "thinking");
       const activeProgress =
         event.state === "submitting" ||
         event.state === "connecting" ||
@@ -732,10 +770,17 @@ export function reduceEmotionState(
       const assistantMood = event.message?.content
         ? classifyConversationalEmotion(event.message.content, "assistant")
         : null;
-      const reaction: MascotEmotion = isReviewOrInspection
+      const userMood = classifyConversationalEmotion(event.prompt ?? "");
+      const reaction: MascotEmotion = event.message?.repoCandidates?.length
+        ? "curious"
+        : isReviewOrInspection
         ? assistantMood === "relieved"
           ? "relieved"
           : "proud"
+        : userMood === "grateful" || userMood === "amused" || userMood === "bashful" || userMood === "inspired"
+        ? userMood
+        : userMood === "exploring" && event.message?.repoMeta
+        ? "inspired"
         : complex
         ? "excited"
         : assistantMood === "relieved"
@@ -973,8 +1018,13 @@ export function reduceEmotionState(
     case "MASCOT_CLICK":
     case "MASCOT_TAP": {
       const wasSleeping = state.isSleeping;
-      const nextCount = state.clickCycleCount + 1;
-      const cycleReactions: MascotEmotion[] = ["playful", "excited", "proud", "surprised"];
+      if (isActiveProcessing(state) || state.transientTier === "critical_error") {
+        return { ...state, lastInteractionAt: now };
+      }
+      const nextCount = wasSleeping ? state.clickCycleCount : state.clickCycleCount + 1;
+      const cycleReactions: MascotEmotion[] = [
+        "playful", "excited", "proud", "surprised", "winking", "bashful", "amused", "inspired", "grateful",
+      ];
       const reaction: MascotEmotion = wasSleeping
         ? "welcoming"
         : cycleReactions[(nextCount - 1) % cycleReactions.length];
@@ -989,14 +1039,12 @@ export function reduceEmotionState(
           ? config.welcomingDurationMs
           : config.playfulDurationMs;
 
-      if (isActiveProcessing(state)) {
-        return { ...state, clickCycleCount: nextCount, lastInteractionAt: now };
-      }
-
       return setTransient(
         {
           ...state,
           isSleeping: false,
+          transientEmotion: null,
+          transientTier: null,
           clickCycleCount: nextCount,
           lastInteractionAt: now,
         },

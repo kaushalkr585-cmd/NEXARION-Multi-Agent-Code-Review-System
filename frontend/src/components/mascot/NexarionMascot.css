@@ -776,7 +776,96 @@
   animation: nxMascotCuePop 1.4s cubic-bezier(0.22, 1, 0.36, 1) infinite alternate;
 }
 
+.nx-fox-heart, .nx-fox-star, .nx-fox-blush {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.nx-fox-heart, .nx-fox-blush { color: #fda4af; }
+.nx-fox-star { color: #fde68a; }
+.nx-fox-search { color: #99f6e4; }
+.nx-fox-resolve { color: #bae6fd; }
+
+/* Animate the outer shell independently of the pointer tracking transforms. */
+@media (prefers-reduced-motion: no-preference) {
+  @keyframes nxFoxScout {
+    0%, 100% { transform: rotate(0); }
+    20%, 35% { transform: translateX(-2%) rotate(-6deg); }
+    65%, 80% { transform: translateX(2%) rotate(4deg); }
+  }
+  @keyframes nxFoxLens {
+    0%, 100% { transform: translate(0, 0); }
+    20%, 35% { transform: translate(-8px, 2px); }
+    65%, 80% { transform: translate(8px, 1px); }
+  }
+  @keyframes nxFoxNod {
+    0%, 100% { transform: translateY(0) scaleY(1); }
+    28% { transform: translateY(6%) scaleY(.87); }
+    57% { transform: translateY(-2%) scaleY(1.025); }
+    77% { transform: translateY(1%) scaleY(.98); }
+  }
+  @keyframes nxFoxHeart {
+    0% { transform: translateY(10px) scale(.25); opacity: 0; }
+    24% { transform: translateY(1px) scale(1.14); opacity: 1; }
+    40% { transform: scale(.94); }
+    58% { transform: scale(1.08); }
+    100% { transform: translateY(-3px) scale(1); }
+  }
+  @keyframes nxFoxGlimmer {
+    0% { transform: rotate(-38deg) scale(.1); opacity: 0; }
+    42% { transform: rotate(9deg) scale(1.25); opacity: 1; }
+    72% { transform: rotate(-5deg) scale(.88); }
+    100% { transform: rotate(0) scale(1); opacity: 1; }
+  }
+  @keyframes nxFoxIdea {
+    0%, 100% { transform: translateY(0); }
+    16% { transform: translateY(3%) scaleY(.96); }
+    45% { transform: translateY(-6%) scale(1.06); }
+    74% { transform: translateY(1%); }
+  }
+  @keyframes nxFoxChuckle {
+    0%, 100% { transform: translateY(0) rotate(0); }
+    18%, 54% { transform: translateY(-4%) scaleY(1.04) rotate(-3deg); }
+    36%, 72% { transform: translateY(3%) scaleY(.93) rotate(2deg); }
+  }
+  @keyframes nxFoxBlush {
+    from { opacity: 0; transform: scaleX(.75); }
+    to { opacity: 1; transform: scaleX(1); }
+  }
+  @keyframes nxFoxPeek {
+    0%, 100% { transform: translateY(0); }
+    36% { transform: translateY(4%) rotate(-5deg); }
+    74% { transform: translateY(-1%) rotate(4deg); }
+  }
+  @keyframes nxFoxResolve {
+    0%, 100% { opacity: .55; }
+    30%, 55% { opacity: 1; }
+  }
+  .nx-mascot-root[data-interactive="true"][data-emotion="exploring"] .nx-fox-search { animation: nxFoxLens 3.6s ease-in-out infinite; }
+  .nx-mascot-root[data-interactive="true"][data-emotion="exploring"][data-tracking="false"] .nx-mascot-motion-shell {
+    animation: nxFoxScout 3.6s ease-in-out infinite;
+  }
+  .nx-mascot-root[data-interactive="true"][data-emotion="exploring"] .nx-mascot-ear-anim--left {
+    animation: nxMascotEarFlickL 3.6s ease-in-out infinite;
+  }
+  .nx-mascot-root[data-interactive="true"][data-emotion="determined"] .nx-mascot-motion-shell { animation: nxFoxNod 620ms ease-out; }
+  .nx-mascot-root[data-interactive="true"][data-emotion="determined"] .nx-fox-resolve { animation: nxFoxResolve 2.4s ease-in-out infinite; }
+  .nx-mascot-root[data-interactive="true"][data-emotion="grateful"] .nx-mascot-motion-shell { animation: nxFoxNod 1.15s ease-in-out; }
+  .nx-mascot-root[data-interactive="true"][data-emotion="inspired"] .nx-mascot-motion-shell { animation: nxFoxIdea 850ms ease-in-out; }
+  .nx-mascot-root[data-interactive="true"][data-emotion="amused"] .nx-mascot-motion-shell { animation: nxFoxChuckle 940ms ease-in-out; }
+  .nx-mascot-root[data-interactive="true"][data-emotion="bashful"] .nx-mascot-motion-shell { animation: nxFoxPeek 1.5s ease-in-out; }
+  .nx-mascot-root[data-interactive="true"][data-emotion="winking"] .nx-mascot-ear-anim--right { animation: nxMascotEarFlickR 900ms ease-out; }
+  .nx-mascot-root[data-interactive="true"] .nx-fox-heart { animation: nxFoxHeart 1.5s ease-out both; }
+  .nx-mascot-root[data-interactive="true"] .nx-fox-star { animation: nxFoxGlimmer 800ms ease-out both; }
+  .nx-mascot-root[data-interactive="true"] .nx-fox-star--small { animation-delay: 180ms; }
+  .nx-mascot-root[data-interactive="true"] .nx-fox-blush { animation: nxFoxBlush 420ms ease-out both; }
+}
+
 @media (prefers-reduced-motion: reduce) {
+  .nx-mascot-root[data-interactive="true"][data-emotion][data-tracking] * {
+    animation: none !important;
+    transition: none !important;
+  }
   .nx-mascot-svg,
   .nx-mascot-motion-shell,
   .nx-mascot-motion-shell--clicked,
